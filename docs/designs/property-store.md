@@ -433,8 +433,8 @@ implementations`.
        `SqliteStore::open` again and reads the value back. SQLite keeps a named shared database
        in memory while one connection is open, and `rusqlite` accepts such a name in `open`. This
        was tried with `rusqlite` 0.32 and its bundled SQLite: the value came back and no file
-       appeared. The key is `ping.count` and the value is `3`. The test also checks that the
-       working directory has no entry whose name starts with `file:hera-store-reopen`.
+       appeared. The key is `ping.count` and the value is `3`. The test also checks that no
+       file with that name exists.
   * `SqliteStore` derives nothing. It gets a hand-written `Debug` that prints only the type name,
     because the connection has no useful `Debug` output. `rusqlite` errors pass through with `?`.
     `get` uses `prepare`, `query` and `next`.

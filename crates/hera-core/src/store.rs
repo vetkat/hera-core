@@ -308,16 +308,8 @@ mod tests {
         let second = SqliteStore::open(path).unwrap();
         assert_eq!(second.get("ping.count").await.unwrap(), Some("3".into()));
 
-        let made_a_file = std::fs::read_dir(".")
-            .unwrap()
-            .filter_map(Result::ok)
-            .any(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("file:hera-store-reopen")
-            });
-        assert!(!made_a_file);
+        // SQLite read the name as a URI, not as the name of a file.
+        assert!(!path.exists());
         drop(anchor);
     }
 }

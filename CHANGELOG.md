@@ -26,6 +26,9 @@ An entry describes a change that a plugin author or an operator of the bot can s
 - `hera-core`: the request `property` with `get`, `set`, `delete` and `keys`. The router puts
   each key under `<plugin_id>.`, so a plugin reaches only its own keys. A key must not be empty.
   A string value is stored as it is, and any other JSON value as its JSON text.
+- `hera-core`: the property store, with a SQLite implementation and an in-memory one for tests.
+  Plugin requests do not reach it yet. Listing keys by prefix compares byte for byte: `_`, `%` and
+  letter case have no special meaning.
 
 ### Changed
 

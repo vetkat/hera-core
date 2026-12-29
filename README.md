@@ -20,8 +20,8 @@ run renders a per-proof report on its Actions page. See [`docs/verification.md`]
 Hera is a Matrix bot with a small core and plugins in any language. A plugin connects to the core
 and sends requests in the wire protocol of `hera-proto`. The router in `hera-core` takes each
 plugin request and each Matrix event, and returns a list of actions. A runtime performs the
-actions. The runtime, the Matrix transport and the property store are not written yet;
-[ROADMAP.md](ROADMAP.md) lists them as T9 to T16.
+actions. The property store keeps the state of plugins. The runtime and the Matrix transport are
+not written yet; [ROADMAP.md](ROADMAP.md) lists them as T10 to T16.
 
 Each directory with source code has a `README.md` with its interface, its invariants and its side
 effects.
@@ -36,7 +36,8 @@ effects.
 
 ## Global Invariants
 
-- The code in `crates/` performs no I/O. The router returns each effect as an `Action`.
+- The router performs no I/O. It returns each effect as an `Action`. The property store is the one
+  part of `crates/` that does I/O.
 - No `unsafe`, and no `unwrap`, `expect`, `panic!`, `todo!` or `unimplemented!` outside tests. The
   workspace lints in `Cargo.toml` enforce this.
 - A plugin reaches only the property keys that start with its own plugin id and a dot.
@@ -45,7 +46,8 @@ effects.
 
 ## Global Side Effects
 
-- None at run time: the code that exists so far is pure.
+- `SqliteStore` reads and writes one SQLite file. Nothing opens it until the runtime (T12)
+  exists.
 - The scripts in `tools/` read `Cargo.toml`, `CHANGELOG.md` and the crate manifests, and write no
   files.
 
