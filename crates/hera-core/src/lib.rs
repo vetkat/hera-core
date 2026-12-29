@@ -16,3 +16,5 @@ pub mod input;
 pub mod router;
 /// The router's mutable state types.
 pub mod state;
+/// The effect traits that the runtime performs actions through.
+pub mod traits;
