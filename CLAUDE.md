@@ -79,6 +79,9 @@ Never create or modify CI, secrets, or deploy config — these are human-owned a
 `.github/**`, `*.sops.yaml`, `**/secrets/**`, `flux-system/**`, `clusters/**`. If a task seems to
 require changing one of these, stop and leave a note in the work instead.
 
+The rule is for work on a task or an issue. When the maintainer asks for a change to CI in so many
+words, the change is allowed. Say in the PR that the maintainer asked for it.
+
 ## Stack notes
 
 - **Rust 2021**, MSRV pinned in the workspace manifest; pin crate versions (Renovate bumps them).
