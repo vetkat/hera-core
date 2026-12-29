@@ -12,11 +12,15 @@ jobs:
   claude:
     # Set the repository variable CLAUDE_ENABLED to 'true' once the secret
     # CLAUDE_CODE_OAUTH_TOKEN exists. Until then this job is skipped.
+    #
+    # The repository is public. Only the owner and people with write access
+    # can start a run: for a mention by anyone else the job is skipped, so
+    # no runner starts and the token is not used.
     if: |
       vars.CLAUDE_ENABLED == 'true' && (
-      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude'))))
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude') && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude') && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
+      (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')) && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association)))
     runs-on: ubuntu-latest
     permissions:
       contents: read

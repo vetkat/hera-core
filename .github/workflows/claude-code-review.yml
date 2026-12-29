@@ -17,7 +17,13 @@ jobs:
     #
     # Set the repository variable CLAUDE_ENABLED to 'true' once the secret
     # CLAUDE_CODE_OAUTH_TOKEN exists. Until then this job is skipped.
-    if: vars.CLAUDE_ENABLED == 'true' && github.event.pull_request.user.login != 'dependabot[bot]'
+    #
+    # The repository is public. Only a PR by the owner or by a person with
+    # write access gets a review: a PR by anyone else skips the job.
+    if: >-
+      vars.CLAUDE_ENABLED == 'true' &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
 
     # Optional: Filter by PR author
     # if: |
