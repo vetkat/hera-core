@@ -1,26 +1,27 @@
 name: pr
 
-# The check of the PR title. It has a workflow of its own, so an edit of the
-# title runs only this small job.
+# The checks of the PR title and of the changelog entry. They have a workflow
+# of their own, so an edit of the title or a label runs only this small job.
+# tools/pr-check.sh holds the rules, and docs/versioning.md describes them.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   title:
-    name: PR title is a Conventional Commit
+    name: PR title and changelog
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - env:
+          GH_TOKEN: ${{ github.token }}
           TITLE: ${{ github.event.pull_request.title }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+          NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          re='^(feat|fix|docs|ci|chore|build|test|refactor|perf|style|revert)(\([a-z0-9/_-]+\))?!?: .+'
-          if printf '%s' "$TITLE" | grep -Eq "$re"; then
-            echo "title is fine: $TITLE"
-          else
-            echo "::error::The PR title must be a Conventional Commit, for example 'feat(router): add reply'."
-            exit 1
-          fi
+          changed="$(gh pr diff "$NUMBER" --name-only --repo "$GITHUB_REPOSITORY")"
+          bash tools/pr-check.sh "$TITLE" "$changed" "$LABELS"

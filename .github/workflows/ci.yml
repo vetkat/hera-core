@@ -5,6 +5,8 @@ on:
   push:
     branches: [main, dev]
   pull_request:
+  # The release workflow runs these checks before it makes a release.
+  workflow_call:
 
 permissions:
   contents: read
@@ -42,10 +44,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: npx --yes markdownlint-cli@0.50.1 '**/*.md' --ignore target
 
+  version:
+    name: version, changelog and the tools
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test the tools
+        run: |
+          bash tools/tests/test-check-version.sh
+          bash tools/tests/test-pr-check.sh
+      - name: Check the version
+        run: bash tools/check-version.sh
+
   # Branch protection requires this job only.
   all-checks:
     if: always()
-    needs: [rust, markdown]
+    needs: [rust, markdown, version]
     runs-on: ubuntu-24.04
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')

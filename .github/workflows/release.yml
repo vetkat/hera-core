@@ -1,0 +1,48 @@
+name: release
+
+# To make a release, push a tag v<version> on main. The version in the root
+# Cargo.toml is the only source of truth. The tag and CHANGELOG.md must agree
+# with it, or no release is made. docs/versioning.md has the steps.
+#
+# A manual run is a dry run: it checks, prints the notes and makes no release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  notes:
+    name: verify the version and write the notes
+    needs: checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # A tag must name a commit on main. A dry run may check any branch.
+      - name: Fail unless the commit is on main
+        if: github.event_name == 'push'
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: Check the version
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: bash tools/check-version.sh $TAG
+      - name: Write the release notes from CHANGELOG.md
+        run: |
+          bash tools/check-version.sh notes > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Make the GitHub release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
+          --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+    permissions:
+      contents: write
