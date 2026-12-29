@@ -19,7 +19,7 @@ concurrency:
 env:
   IMG: ghcr.io/vetkat/hera-core/kani-ci
   # Version-as-tag single pin. Keep it equal to the container tag below.
-  KANI_VERSION: "0.67.0"
+  KANI_VERSION: "0.69.0"
 
 jobs:
   ensure-image:
@@ -55,7 +55,7 @@ jobs:
     # Prebuilt Kani image (root user; Kani setup baked under /root/.kani). Literal tag —
     # keep it equal to KANI_VERSION above.
     container:
-      image: ghcr.io/vetkat/hera-core/kani-ci:0.67.0
+      image: ghcr.io/vetkat/hera-core/kani-ci:0.69.0
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
