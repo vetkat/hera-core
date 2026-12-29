@@ -36,6 +36,9 @@ pub struct RouterState {
     pub admins: BTreeSet<String>,
     /// Rooms the bot operates in.
     pub rooms: BTreeSet<String>,
+    /// Values a plugin may read with the `config` request. Every authenticated plugin can read
+    /// every entry, so the host must put no secret here.
+    pub config: BTreeMap<String, String>,
     /// Active plugin connections, keyed by id.
     pub connections: BTreeMap<ConnId, Connection>,
 }

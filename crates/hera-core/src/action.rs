@@ -1,6 +1,7 @@
 use crate::state::ConnId;
 
 /// An effect the router asks the host to perform. The router itself does no I/O.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Send raw framed bytes to the plugin on connection `ConnId`.
     ToPlugin(ConnId, Vec<u8>),
@@ -15,11 +16,22 @@ pub enum Action {
         /// The store operation to perform.
         op: PropertyOp,
     },
+    /// Look up the members of a room on behalf of a plugin. The router cannot answer this from its
+    /// own state, so the host asks the Matrix transport and sends the response.
+    MembersQuery {
+        /// The connection the query is for (and whose response goes back to).
+        conn: ConnId,
+        /// The action keyword to echo in the response.
+        did: String,
+        /// The room whose members to list.
+        room: String,
+    },
     /// Close the connection `ConnId` (e.g. after a protocol violation).
     CloseConnection(ConnId),
 }
 
 /// A Matrix-side effect the host should carry out.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MatrixAction {
     /// Send a plain-text message to a room.
     Message {
@@ -67,6 +79,7 @@ pub enum MatrixAction {
 }
 
 /// A property-store operation requested by a plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PropertyOp {
     /// Read the value at `key`.
     Get {

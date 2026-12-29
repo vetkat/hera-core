@@ -20,5 +20,16 @@ An entry describes a change that a plugin author or an operator of the bot can s
 - `hera-core`: the requests `subscribe`, `unsubscribe` and `command`.
 - `hera-core`: the events `MESSAGE`, `COMMAND`, `REACTION`, `REDACTION`, `CONNECT` and
   `DISCONNECT`. A command that is `admin_only` reaches a plugin only if an admin sent it.
+- `hera-core`: the outbound requests `message`, `message_formatted`, `reply`, `react` and
+  `redact`.
+- `hera-core`: the queries `rooms`, `is_admin`, `members` and `config`.
+- `hera-core`: the request `property` with `get`, `set`, `delete` and `keys`. The router puts
+  each key under `<plugin_id>.`, so a plugin reaches only its own keys. A key must not be empty.
+  A string value is stored as it is, and any other JSON value as its JSON text.
+
+### Changed
+
+- `hello` refuses a plugin id that contains a dot. With a dot, plugin `a` could reach the keys
+  of plugin `a.b`.
 
 [Unreleased]: https://github.com/vetkat/hera-core/commits/main
