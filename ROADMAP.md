@@ -1,0 +1,52 @@
+# Roadmap
+
+This file lists the planned work. Each release ships a set of tasks from
+[the implementation plan](docs/superpowers/plans/2026-06-26-hera-core.md), and each open task
+links to its issue. The maintainer decides what moves from Ideas to a release.
+[CHANGELOG.md](CHANGELOG.md) lists the finished work, and
+[docs/versioning.md](docs/versioning.md) has the version rules.
+
+## 0.1.0: the core, proven by a ping plugin
+
+The first release. An E2EE Matrix bot daemon with an out-of-process plugin protocol. It is done
+when the `ping` plugin answers `!ping` with `pong` in a real Matrix room.
+
+- [x] T1: the workspace, the lints, the SUPER/SPIRALS document and CI
+- [x] T2: the framing codec of `hera-proto`, with Kani proofs
+- [x] T3: the message types `Request`, `Response` and `Event`
+- [x] T4: the crate `hera-core` with `RouterState`, `Input` and `Action`
+- [x] T5: the router handles `hello`, connect and disconnect
+- [x] T6: the router handles `subscribe`, `unsubscribe` and `command`
+- [x] T7: the router routes Matrix events and gates admin commands
+- [ ] T8: outbound requests, the queries and the namespaced property operations ([#1](https://github.com/vetkat/hera-core/issues/1))
+- [ ] T9: the `PropertyStore` trait, the SQLite store and the in-memory fake ([#2](https://github.com/vetkat/hera-core/issues/2))
+- [ ] T10: the plugin socket server ([#3](https://github.com/vetkat/hera-core/issues/3))
+- [ ] T11: the Matrix transport on `matrix-sdk` ([#4](https://github.com/vetkat/hera-core/issues/4))
+- [ ] T12: the configuration, the runtime loop and `main` ([#5](https://github.com/vetkat/hera-core/issues/5))
+- [ ] T13: `hera-rs`, the Rust plugin SDK ([#6](https://github.com/vetkat/hera-core/issues/6))
+- [ ] T14: `hera-plugin-ping` and the test of the full loop ([#8](https://github.com/vetkat/hera-core/issues/8))
+- [ ] T15: machine-checked proofs of property namespacing and admin gating ([#9](https://github.com/vetkat/hera-core/issues/9))
+- [ ] T16: the deploy manifests and the E2EE first-run runbook ([#10](https://github.com/vetkat/hera-core/issues/10))
+
+Open questions for this release:
+
+- [ ] `decide` takes `&mut RouterState`, but [SUPER/SPIRALS](docs/SUPER-SPIRALS.md) describes it
+  as `decide(&RouterState, Input)`. Decide which one is right, and change the other.
+- [ ] T16 names a private registry and a cluster. Decide the registry and the deploy target
+  again, now that the project is on GitHub.
+
+## 1.0.0: a stable plugin protocol
+
+From this release on, a plugin that works keeps working until 2.0.0. The maintainer decides
+when the wire protocol is ready for that promise.
+
+## Ideas
+
+These are out of scope for 0.1.0, as the plan says.
+
+- Scoping of the bot to a Matrix space.
+- Calls from one plugin to another.
+- Plugin SDKs for languages other than Rust.
+- Plugins other than `ping`.
+- An automated integration test of the E2EE path.
+- A `MEMBER` event.

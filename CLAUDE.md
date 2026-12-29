@@ -56,9 +56,22 @@ task touches these, even if the issue text is terse:
 - `cargo test --all --all-features` passes.
 - `cargo fmt --all -- --check` and `cargo clippy --all-targets --all-features -- -D warnings` are clean.
 - Verification harnesses added/updated where the task touches the codec or router.
+- `CHANGELOG.md` has an entry under Unreleased for each change that a plugin author or an operator
+  can see, and `ROADMAP.md` is up to date. See the next section.
 - A **code-review self-pass** has been run and its findings addressed.
 - Work is committed on the current branch (the CI/PR/label flow is handled by the wrapper — do **not**
   open the PR or move labels yourself).
+
+## Versions, changelog and roadmap
+
+[`docs/versioning.md`](docs/versioning.md) has the rules. In short:
+
+- The version in `[workspace.package]` of the root `Cargo.toml` is the only source of truth
+  (semantic versioning). Do not raise it in a task: a release PR does that.
+- Add each change that a plugin author or an operator can see to `CHANGELOG.md`, under Unreleased.
+  A PR that changes `crates/` without an entry fails, unless it has the label `no-changelog`.
+- Tick the task in [`ROADMAP.md`](ROADMAP.md) in the PR that finishes it.
+- A PR title is a Conventional Commit.
 
 ## Do not touch (protected paths)
 
