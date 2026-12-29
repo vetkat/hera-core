@@ -5,6 +5,8 @@ on:
   push:
     branches: [main, dev]
   pull_request:
+  # The release workflow runs these checks before it makes a release.
+  workflow_call:
 
 permissions:
   contents: read
@@ -21,7 +23,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # rustup reads rust-toolchain.toml (1.82 with rustfmt and clippy).
+      # rustup reads rust-toolchain.toml (the pinned version, with rustfmt and clippy).
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -42,10 +44,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: npx --yes markdownlint-cli@0.50.1 '**/*.md' --ignore target
 
+  version:
+    name: version, changelog and the tools
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test the tools
+        run: |
+          bash tools/tests/test-check-version.sh
+          bash tools/tests/test-pr-check.sh
+      - name: Check the version
+        run: bash tools/check-version.sh
+
   # Branch protection requires this job only.
   all-checks:
     if: always()
-    needs: [rust, markdown]
+    needs: [rust, markdown, version]
     runs-on: ubuntu-24.04
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
