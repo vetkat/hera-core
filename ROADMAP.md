@@ -18,7 +18,7 @@ when the `ping` plugin answers `!ping` with `pong` in a real Matrix room.
 - [x] T5: the router handles `hello`, connect and disconnect
 - [x] T6: the router handles `subscribe`, `unsubscribe` and `command`
 - [x] T7: the router routes Matrix events and gates admin commands
-- [ ] T8: outbound requests, the queries and the namespaced property operations ([#1](https://github.com/vetkat/hera-core/issues/1))
+- [x] T8: outbound requests, the queries and the namespaced property operations ([#1](https://github.com/vetkat/hera-core/issues/1))
 - [ ] T9: the `PropertyStore` trait, the SQLite store and the in-memory fake ([#2](https://github.com/vetkat/hera-core/issues/2))
 - [ ] T10: the plugin socket server ([#3](https://github.com/vetkat/hera-core/issues/3))
 - [ ] T11: the Matrix transport on `matrix-sdk` ([#4](https://github.com/vetkat/hera-core/issues/4))
