@@ -16,3 +16,7 @@ pub mod input;
 pub mod router;
 /// The router's mutable state types.
 pub mod state;
+/// The property store: a SQLite implementation and an in-memory one.
+pub mod store;
+/// The effect traits that the runtime performs actions through.
+pub mod traits;
