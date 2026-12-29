@@ -75,8 +75,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eo pipefail
-          # rust-toolchain.toml pins 1.82 for building hera; Kani runs its own toolchain,
-          # so move the pin aside to stop the cargo/rustc proxies fetching 1.82 at proof time.
+          # rust-toolchain.toml pins the toolchain for building hera; Kani runs its own toolchain,
+          # so move the pin aside to stop the cargo/rustc proxies fetching that pin at proof time.
           mv rust-toolchain.toml rust-toolchain.toml.bak || true
 
           set +e

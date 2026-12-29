@@ -56,7 +56,7 @@ cargo kani -p hera-proto
 cargo kani -p hera-proto --harness encode_then_bounds_roundtrips
 ```
 
-> If the repo's `rust-toolchain.toml` (pinned to 1.82) makes `cargo install kani-verifier` fail with
+> If the repo's `rust-toolchain.toml` (pinned to an older Rust) makes `cargo install kani-verifier` fail with
 > an `edition2024` error, install Kani from outside the repo or move the pin aside — Kani runs its own
 > toolchain regardless.
 
