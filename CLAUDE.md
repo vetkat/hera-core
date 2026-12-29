@@ -62,6 +62,45 @@ task touches these, even if the issue text is terse:
 - Work is committed on the current branch (the CI/PR/label flow is handled by the wrapper — do **not**
   open the PR or move labels yourself).
 
+## Specs, plans and EGM reviews
+
+EGM is the [Elephant-Goldfish Model](https://github.com/google/elephant-goldfish-model), a Claude
+Code plugin. Reviewers that did not see the earlier conversation read a document and report what is
+unclear, wrong or missing. Install it once, then start a new session:
+
+```bash
+claude plugin marketplace add google/elephant-goldfish-model
+claude plugin install egm@egm
+```
+
+New work that the implementation plan does not cover, such as an item under Ideas in `ROADMAP.md`,
+goes through this cycle:
+
+1. **Spec:** write the design in `docs/designs/<subject>.md`, with the superpowers skill
+   `brainstorming` or with `/egm:egm-draft`. [`property-store.md`](docs/designs/property-store.md)
+   is an example.
+2. **EGM review:** `/egm:egm-review` reviews the spec. Fix the findings, then have the changed text
+   reviewed again. Stop when a round finds no new Blocker or Major finding. After 5 rounds, stop
+   and give the open findings to the maintainer. The PR says what the review changed and what is
+   still open.
+3. **Plan:** the superpowers skill `writing-plans` turns the reviewed spec into a plan, in
+   `docs/superpowers/plans/`, with the date and the subject in the file name.
+4. **Build:** follow the plan task by task, with TDD.
+
+The rules:
+
+- A task `Tn` already has a plan. Before you start it, check that plan against the current code and
+  the pinned dependencies. If the plan is wrong or leaves a decision open, do steps 1 and 2 for the
+  task, and add a note under its heading in the plan that links to the design. If not, build it.
+- A bug fix or a dependency bump needs no spec, unless it changes a contract that
+  [`docs/versioning.md`](docs/versioning.md) lists.
+- An agent can start an EGM review without asking, but not after a small edit.
+- Before a release, run `/egm:egm-drift-report docs/`. It compares the documents with the code. Fix
+  what it finds, or give it to the maintainer.
+- An EGM review does not replace the tests, the verification harnesses or the code review.
+- If EGM is not available, as in a CI run, say in the PR that the review is still to be done. Do not
+  tick its checkbox.
+
 ## Versions, changelog and roadmap
 
 [`docs/versioning.md`](docs/versioning.md) has the rules. In short:
