@@ -788,6 +788,8 @@ mod tests {
             let r = response(&a[0]);
             assert_eq!(r["did"], json!(action));
             assert_eq!(r["success"], json!(false));
+            // The request is known: the failure is about its parameters.
+            assert_ne!(r["error"], json!("unknown request"), "{action}");
         }
     }
 
@@ -984,6 +986,7 @@ mod tests {
             let r = response(&a[0]);
             assert_eq!(r["did"], json!("property"), "{params:?}");
             assert_eq!(r["success"], json!(false), "{params:?}");
+            assert_ne!(r["error"], json!("unknown request"), "{params:?}");
         }
     }
 
