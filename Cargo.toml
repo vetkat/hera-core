@@ -6,7 +6,7 @@ members = ["crates/hera-proto", "crates/hera-core"]
 # The only source of truth for the version. See docs/versioning.md.
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.101"
 license = "MIT"
 repository = "https://github.com/vetkat/hera-core"
 

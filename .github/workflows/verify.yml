@@ -19,7 +19,7 @@ concurrency:
 env:
   IMG: ghcr.io/vetkat/hera-core/kani-ci
   # Version-as-tag single pin. Keep it equal to the container tag below.
-  KANI_VERSION: "0.67.0"
+  KANI_VERSION: "0.69.0"
 
 jobs:
   ensure-image:
@@ -55,7 +55,7 @@ jobs:
     # Prebuilt Kani image (root user; Kani setup baked under /root/.kani). Literal tag —
     # keep it equal to KANI_VERSION above.
     container:
-      image: ghcr.io/vetkat/hera-core/kani-ci:0.67.0
+      image: ghcr.io/vetkat/hera-core/kani-ci:0.69.0
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
@@ -75,8 +75,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eo pipefail
-          # rust-toolchain.toml pins 1.82 for building hera; Kani runs its own toolchain,
-          # so move the pin aside to stop the cargo/rustc proxies fetching 1.82 at proof time.
+          # rust-toolchain.toml pins the toolchain for building hera; Kani runs its own toolchain,
+          # so move the pin aside to stop the cargo/rustc proxies fetching that pin at proof time.
           mv rust-toolchain.toml rust-toolchain.toml.bak || true
 
           set +e
