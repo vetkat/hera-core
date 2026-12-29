@@ -1,0 +1,5 @@
+# Keep the build context small and avoid reading build artifacts (some are root-owned when Kani
+# runs in a container against a bind mount). CI checkouts are clean; this mainly helps local builds
+# and trims the context uploaded to the daemon.
+target/
+.git/

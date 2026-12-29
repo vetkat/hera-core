@@ -1,0 +1,26 @@
+name: pr
+
+# The check of the PR title. It has a workflow of its own, so an edit of the
+# title runs only this small job.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  title:
+    name: PR title is a Conventional Commit
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          re='^(feat|fix|docs|ci|chore|build|test|refactor|perf|style|revert)(\([a-z0-9/_-]+\))?!?: .+'
+          if printf '%s' "$TITLE" | grep -Eq "$re"; then
+            echo "title is fine: $TITLE"
+          else
+            echo "::error::The PR title must be a Conventional Commit, for example 'feat(router): add reply'."
+            exit 1
+          fi

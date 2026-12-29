@@ -1,0 +1,15 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/verify\\.yml$/"],
+      "matchStrings": [
+        "KANI_VERSION:\\s*\"(?<currentValue>[0-9.]+)\"",
+        "hera-core/kani-ci:(?<currentValue>[0-9.]+)"
+      ],
+      "depNameTemplate": "kani-verifier",
+      "datasourceTemplate": "crate"
+    }
+  ]
+}

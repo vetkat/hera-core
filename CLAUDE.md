@@ -1,0 +1,76 @@
+# hera-core — project conventions
+
+Hera is a Matrix-native, DaZeus-style bot: a small Rust **core daemon** plus a language-agnostic
+**plugin protocol**. This repo is a single Cargo **workspace** (the `hera` workspace); member crates
+live under `crates/`.
+
+These conventions are **standing rules for every change** — they are not restated in each issue.
+The implementation plan in [`docs/superpowers/plans/2026-06-26-hera-core.md`](docs/superpowers/plans/2026-06-26-hera-core.md)
+is the task-by-task source of truth (full code + TDD steps); an issue that references a task `Tn`
+means "implement that task, following these conventions."
+
+## SUPER / SPIRALS
+
+Read and follow [`docs/SUPER-SPIRALS.md`](docs/SUPER-SPIRALS.md). The non-negotiables:
+
+- **The router `decide(&RouterState, Input) -> Vec<Action>` is PURE — no I/O.** It returns intent
+  (`Action`s); the runtime at the edge executes them.
+- **Effects live behind injected traits** (`MatrixTransport`, `PluginSocket`, `PropertyStore`), with
+  real impls in production and in-memory fakes in tests. Logic never constructs its own collaborators.
+- **Explicit, linear data flow:** `Input` → `decide` → `Action`s → runtime. No hidden global state.
+
+## TDD — always
+
+Every code change goes red → green → refactor:
+
+1. Write the failing test first.
+2. Run it; confirm it fails for the expected reason.
+3. Write the minimal code to pass.
+4. Run the test; confirm green.
+5. Commit.
+
+Commit frequently in small steps. Prefer many focused commits over one large one. Tests use the
+in-memory fakes (`MemStore`, `FakeMatrix`, fake socket) — **never real network/disk/clock in tests.**
+
+## Totality (enforced)
+
+No `unwrap()` / `expect()` / `panic!()` / `todo!()` / `unimplemented!()` in non-test code — they are
+`deny`-level clippy lints in the workspace `Cargo.toml`. Fallible operations return `Result` / `Option`.
+`unsafe` is forbidden workspace-wide.
+
+## Formal verification (Verus + Kani)
+
+Verification is a first-class deliverable on the pure parts, alongside unit tests — do it whenever a
+task touches these, even if the issue text is terse:
+
+- **`hera-proto` codec** → Kani harnesses: round-trip (`decode(encode(x)) == x`) and panic-freedom over
+  bounded inputs. Place proofs behind `#[cfg(kani)]`. Run `cargo kani` if available; otherwise CI runs it.
+- **Router / state** → invariants for **property-key namespacing** (a plugin can only touch
+  `<plugin_id>.*` keys) and **admin gating** (no `admin_only` command dispatched to a non-admin).
+  Express as Verus pre/post-conditions, or — if Verus on async/effectful code is impractical — as Kani
+  harnesses over the pure `decide`. Record the choice in `docs/verification.md`.
+
+## Definition of done (per task)
+
+- New behavior is covered by a failing-then-passing test.
+- `cargo test --all --all-features` passes.
+- `cargo fmt --all -- --check` and `cargo clippy --all-targets --all-features -- -D warnings` are clean.
+- Verification harnesses added/updated where the task touches the codec or router.
+- A **code-review self-pass** has been run and its findings addressed.
+- Work is committed on the current branch (the CI/PR/label flow is handled by the wrapper — do **not**
+  open the PR or move labels yourself).
+
+## Do not touch (protected paths)
+
+Never create or modify CI, secrets, or deploy config — these are human-owned and will be rejected:
+`.github/**`, `*.sops.yaml`, `**/secrets/**`, `flux-system/**`, `clusters/**`. If a task seems to
+require changing one of these, stop and leave a note in the work instead.
+
+## Stack notes
+
+- **Rust 2021**, MSRV pinned in the workspace manifest; pin crate versions (Renovate bumps them).
+- **SQLite** (`rusqlite`) for the property store; `matrix-sdk` (SQLite store, E2EE) for the transport.
+- **Wire protocol:** DaZeus-style `[ascii-decimal-size]{json}` framing; `do`/`get` requests, subscribed
+  `event`s, `command` registration, a namespaced KV `property` store.
+- **`matrix-sdk` drifts** — verify its API against current docs.rs for the pinned version before writing
+  transport code.

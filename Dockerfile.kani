@@ -1,0 +1,21 @@
+# Prebuilt Kani image for hera-proto formal verification in CI.
+# Version-as-tag: build with --build-arg KANI_VERSION=X.Y.Z and tag the image
+# ghcr.io/vetkat/hera-core/kani-ci:X.Y.Z. The pin lives in .github/workflows/verify.yml.
+#
+# rust:bookworm (FROM buildpack-deps:bookworm) already ships git, curl,
+# build-essential and pkg-config; the Kani installer needs a current Rust
+# (edition2024), and Kani then uses its own toolchain for proofs.
+#
+# node is REQUIRED: this image is used as the verify job's `container:`, and act_runner runs steps
+# inside the job container by exec'ing `node` (actions/checkout is a node action). Without it the
+# job dies immediately with `exec: "node": executable file not found in $PATH`. Node 20 matches
+# checkout@v4's runtime. jq is for the verify job's PR-comment reporting.
+FROM rust:bookworm
+ARG KANI_VERSION
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends jq ca-certificates curl gnupg \
+ && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+ && apt-get install -y --no-install-recommends nodejs \
+ && rm -rf /var/lib/apt/lists/*
+RUN cargo install --locked kani-verifier --version "${KANI_VERSION}" \
+ && cargo-kani setup      # downloads CBMC + Kani's toolchain (~1 GB) into the image

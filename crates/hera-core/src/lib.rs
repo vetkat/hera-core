@@ -1,0 +1,18 @@
+//! Hera core daemon: Matrix transport, plugin socket server, KV property store, and the pure
+//! command/event router.
+//!
+//! The heart is the pure decision function in [`router`] —
+//! `decide(&mut RouterState, Input) -> Vec<Action>` — which performs **no I/O**; all effects sit
+//! behind injected traits (SUPER). Its safety invariants (property-key namespacing, admin gating)
+//! are slated for formal verification once the router logic lands — see the `hera-proto` crate's
+//! verification docs for the approach already applied to the framing codec.
+#![deny(missing_docs)]
+
+/// Effects the router emits for the host to perform.
+pub mod action;
+/// Events fed into the router.
+pub mod input;
+/// The pure command/event decision function.
+pub mod router;
+/// The router's mutable state types.
+pub mod state;

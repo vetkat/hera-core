@@ -1,0 +1,136 @@
+name: verify
+# Formal verification (Kani) over hera-proto's framing codec. Runs on EVERY PR/push
+# (required check). Proofs run inside a
+# prebuilt Kani image (ghcr.io/vetkat/hera-core/kani-ci), so there is no per-run Kani install. The
+# `ensure-image` job builds+pushes the pinned tag only when it is missing (i.e. on a
+# KANI_VERSION bump), so a bump self-bootstraps. See docs/verification.md.
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMG: ghcr.io/vetkat/hera-core/kani-ci
+  # Version-as-tag single pin. Keep it equal to the container tag below.
+  KANI_VERSION: "0.67.0"
+
+jobs:
+  ensure-image:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build & push Kani image if the pinned tag is missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if docker manifest inspect "$IMG:$KANI_VERSION" >/dev/null 2>&1; then
+            echo "$IMG:$KANI_VERSION already present — nothing to build"
+            exit 0
+          fi
+          echo "$IMG:$KANI_VERSION missing — building from Dockerfile.kani"
+          docker build --build-arg KANI_VERSION="$KANI_VERSION" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            -f Dockerfile.kani -t "$IMG:$KANI_VERSION" .
+          docker push "$IMG:$KANI_VERSION"
+
+  kani:
+    needs: [ensure-image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: write
+    # Prebuilt Kani image (root user; Kani setup baked under /root/.kani). Literal tag —
+    # keep it equal to KANI_VERSION above.
+    container:
+      image: ghcr.io/vetkat/hera-core/kani-ci:0.67.0
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    env:
+      # GitHub sets HOME=/github/home in a job container. Kani must still find the setup
+      # that the image holds.
+      KANI_HOME: /root/.kani
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }
+      - name: Run Kani proofs and report
+        # A container job runs `run:` with `sh` by default, which rejects the bash-isms
+        # below (`set -o pipefail`, `${PIPESTATUS[0]}`). The image ships bash, so force it.
+        shell: bash
+        env:
+          # Used only to post/refresh the proof report as a PR comment (best-effort).
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          # rust-toolchain.toml pins 1.82 for building hera; Kani runs its own toolchain,
+          # so move the pin aside to stop the cargo/rustc proxies fetching 1.82 at proof time.
+          mv rust-toolchain.toml rust-toolchain.toml.bak || true
+
+          set +e
+          cargo kani -p hera-proto 2>&1 | tee /tmp/kani.out
+          rc=${PIPESTATUS[0]}
+
+          # Build the report.
+          report="$(grep -E 'Checking harness|VERIFICATION:- |Complete - ' /tmp/kani.out || tail -20 /tmp/kani.out)"
+          if [ "$rc" -eq 0 ]; then head='✅ all proofs verified'; else head='❌ verification failed'; fi
+
+          # Render it on the run's summary page.
+          {
+            echo "## 🔍 Kani formal verification — \`hera-proto\` framing codec"
+            echo ""
+            echo "**Result: $head**"
+            echo ""
+            echo '```'
+            echo "$report"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          # Post/refresh the report as a PR comment. Best-effort: never fail the gate on this
+          # (a Dependabot or fork PR has a read-only token).
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [ -n "${GH_TOKEN:-}" ]; then
+            api="${GITHUB_API_URL:-https://api.github.com}"
+            pr="$(jq -r '.pull_request.number // empty' "${GITHUB_EVENT_PATH:-/dev/null}")"
+            if [ -n "$pr" ]; then
+              {
+                echo '<!-- kani-report -->'
+                echo '## 🔍 Kani formal verification'
+                echo ''
+                echo "**$head** — \`hera-proto\` framing codec"
+                echo ''
+                echo '```'
+                echo "$report"
+                echo '```'
+                echo ''
+                echo 'See `docs/verification.md`.'
+              } > /tmp/kani-comment.md
+              jq -Rs '{body: .}' < /tmp/kani-comment.md > /tmp/kani-payload.json
+              cid="$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
+                "$api/repos/$GITHUB_REPOSITORY/issues/$pr/comments?per_page=100" \
+                | jq -r '[.[] | select(.body | startswith("<!-- kani-report -->"))][0].id // empty')"
+              if [ -n "$cid" ]; then
+                curl -fsS -X PATCH -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" \
+                  "$api/repos/$GITHUB_REPOSITORY/issues/comments/$cid" -d @/tmp/kani-payload.json >/dev/null \
+                  && echo "updated PR #$pr verify comment"
+              else
+                curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" \
+                  "$api/repos/$GITHUB_REPOSITORY/issues/$pr/comments" -d @/tmp/kani-payload.json >/dev/null \
+                  && echo "posted PR #$pr verify comment"
+              fi
+            fi
+          fi
+          set -e
+
+          exit "$rc"
