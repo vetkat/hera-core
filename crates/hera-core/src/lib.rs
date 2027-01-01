@@ -32,6 +32,8 @@
 
 /// The actions that the router returns for the runtime to perform.
 pub mod action;
+/// The configuration of the bot, from environment variables.
+pub mod config;
 /// The inputs of the router.
 pub mod input;
 /// The Matrix transport: the rules for events and actions, and the client on `matrix-sdk`.
