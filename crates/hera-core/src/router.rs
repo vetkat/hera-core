@@ -1,7 +1,8 @@
 use crate::action::{Action, MatrixAction, PropertyOp};
 use crate::input::{Input, MatrixInput};
 use crate::state::{CommandReg, Connection, RouterState};
-use hera_proto::message::{Event, Request, Response};
+use hera_proto::frame::FrameError;
+use hera_proto::message::{encode_event, encode_response, EncodeError, Event, Request, Response};
 use serde_json::Value;
 
 /// Pure decision function. Mutates `state`; performs NO I/O.
@@ -29,8 +30,29 @@ pub fn decide(state: &mut RouterState, input: Input) -> Vec<Action> {
     actions
 }
 
+/// The most characters of `did` in the response that stands in for one that is too large.
+const SHORT_DID: usize = 64;
+
+/// The response `r` for the connection `id`.
+///
+/// A response that is larger than a frame becomes the failure response `response too large`.
+/// The plugin chose the text of `did`, so that response carries only the start of it. The
+/// connection closes only if a response cannot be encoded at all.
 fn reply(id: u64, r: Response) -> Action {
-    match hera_proto::message::encode_response(&r) {
+    let encoded = match encode_response(&r) {
+        Err(EncodeError::Frame(FrameError::Oversize)) => {
+            // The cut is between characters: `chars` never splits one.
+            let did: String = r
+                .did
+                .iter()
+                .flat_map(|did| did.chars())
+                .take(SHORT_DID)
+                .collect();
+            encode_response(&Response::fail(&did, "response too large"))
+        }
+        other => other,
+    };
+    match encoded {
         Ok(bytes) => Action::ToPlugin(id, bytes),
         Err(_) => Action::CloseConnection(id),
     }
@@ -330,10 +352,15 @@ fn decide_command_reg(state: &mut RouterState, id: u64, req: Request) -> Vec<Act
     vec![reply(id, Response::ok("command"))]
 }
 
-fn event_to(id: u64, ev: &Event) -> Action {
-    match hera_proto::message::encode_event(ev) {
-        Ok(bytes) => Action::ToPlugin(id, bytes),
-        Err(_) => Action::CloseConnection(id),
+/// The event `ev` for the connection `id`.
+///
+/// An event that is larger than a frame gives no action: that plugin does not get it, and its
+/// connection stays. The connection closes only if an event cannot be encoded at all.
+fn event_to(id: u64, ev: &Event) -> Option<Action> {
+    match encode_event(ev) {
+        Ok(bytes) => Some(Action::ToPlugin(id, bytes)),
+        Err(EncodeError::Frame(FrameError::Oversize)) => None,
+        Err(_) => Some(Action::CloseConnection(id)),
     }
 }
 
@@ -358,7 +385,7 @@ fn broadcast(state: &RouterState, ev: &str) -> Vec<Action> {
         .connections
         .iter()
         .filter(|(_, c)| c.authed)
-        .map(|(id, _)| event_to(*id, &event))
+        .filter_map(|(id, _)| event_to(*id, &event))
         .collect()
 }
 
@@ -404,7 +431,7 @@ fn dispatch_command(
                 admin.into(),
             ],
         };
-        out.push(event_to(*id, &ev));
+        out.extend(event_to(*id, &ev));
     }
     out
 }
@@ -445,7 +472,7 @@ fn decide_matrix(state: &mut RouterState, m: MatrixInput) -> Vec<Action> {
                 params,
             };
             for id in subscribers(state, "MESSAGE").collect::<Vec<_>>() {
-                out.push(event_to(id, &msg_ev));
+                out.extend(event_to(id, &msg_ev));
             }
             // An empty prefix turns commands off: it would make each message a command.
             let command = Some(state.command_prefix.as_str())
@@ -482,7 +509,7 @@ fn decide_matrix(state: &mut RouterState, m: MatrixInput) -> Vec<Action> {
             subscribers(state, "REACTION")
                 .collect::<Vec<_>>()
                 .iter()
-                .map(|id| event_to(*id, &ev))
+                .filter_map(|id| event_to(*id, &ev))
                 .collect()
         }
         MatrixInput::Redaction {
@@ -497,7 +524,7 @@ fn decide_matrix(state: &mut RouterState, m: MatrixInput) -> Vec<Action> {
             subscribers(state, "REDACTION")
                 .collect::<Vec<_>>()
                 .iter()
-                .map(|id| event_to(*id, &ev))
+                .filter_map(|id| event_to(*id, &ev))
                 .collect()
         }
         MatrixInput::Connected => broadcast(state, "CONNECT"),
@@ -1301,5 +1328,55 @@ mod tests {
         let a = decide(&mut s, msg("!r:hs", "@u:hs", "ping"));
         // The MESSAGE event only: no COMMAND event.
         assert_eq!(a.len(), 1);
+    }
+
+    // ---- Protocol hardening: a response or an event that is larger than a frame ----
+
+    /// The bytes of the response to an unknown request, without its name:
+    /// `{"did":"` and `","success":false,"error":"unknown request"}`.
+    const UNKNOWN_REQUEST_OVERHEAD: usize = 52;
+
+    #[test]
+    fn the_largest_response_that_fits_is_sent() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        let name = "a".repeat(hera_proto::frame::MAX_FRAME - UNKNOWN_REQUEST_OVERHEAD);
+        let a = request(&mut s, 1, &name, vec![]);
+        assert_eq!(a.len(), 1);
+        assert_eq!(response(&a[0])["error"], json!("unknown request"));
+    }
+
+    #[test]
+    fn a_response_that_is_too_large_becomes_a_short_failure_response() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        // One byte more than fits. Byte 64 of the name is inside a character of two bytes, so a
+        // cut at a byte index would not be a cut between characters.
+        let tail = (hera_proto::frame::MAX_FRAME - UNKNOWN_REQUEST_OVERHEAD + 1 - 63) / 2;
+        let name = format!("{}{}", "a".repeat(63), "é".repeat(tail));
+        assert_eq!(
+            name.len(),
+            hera_proto::frame::MAX_FRAME - UNKNOWN_REQUEST_OVERHEAD + 1
+        );
+        let a = request(&mut s, 1, &name, vec![]);
+        assert_eq!(a.len(), 1);
+        assert_eq!(
+            response(&a[0]),
+            json!({
+                "did": format!("{}é", "a".repeat(63)),
+                "success": false,
+                "error": "response too large"
+            })
+        );
+        assert!(is_authed(&s, 1));
+    }
+
+    #[test]
+    fn an_event_that_is_too_large_is_dropped_and_the_connection_stays() {
+        let mut s = listening();
+        let body = "a".repeat(hera_proto::frame::MAX_FRAME);
+        let a = decide(&mut s, msg("!r:hs", "@u:hs", &body));
+        assert!(a.is_empty());
+        assert!(is_authed(&s, 1));
     }
 }

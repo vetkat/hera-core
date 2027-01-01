@@ -4,25 +4,49 @@ use thiserror::Error;
 /// a malicious size prefix forcing an unbounded allocation.
 pub const MAX_FRAME: usize = 1024 * 1024;
 
-/// An error decoding a frame from a byte buffer.
+/// The number of decimal digits of [`MAX_FRAME`]. A size with more digits is refused as soon as
+/// the digits are read, so a peer that sends digits without end is not waited for.
+pub const MAX_SIZE_DIGITS: usize = 7;
+
+/// An error of the framing: the bytes are not a frame, or the text cannot become one.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum FrameError {
-    /// A non-digit, non-newline byte appeared where the size prefix or `{` was expected.
-    #[error("unexpected byte {0:#x} before frame size")]
+    /// A non-digit, non-newline byte appeared where the size prefix or `{` was expected. From
+    /// [`encode_frame`]: the text does not start with `{`, and this is its first byte.
+    #[error("unexpected byte {0:#x} where the size or the `{{` of a frame belongs")]
     Unexpected(u8),
-    /// The declared payload size exceeds [`MAX_FRAME`].
+    /// The declared payload size exceeds [`MAX_FRAME`], or the text to frame is longer.
     #[error("frame size exceeds MAX_FRAME")]
     Oversize,
+    /// The declared payload size is 0, or the text to frame is empty.
+    #[error("frame payload is empty")]
+    Empty,
     /// The framed payload bytes are not valid UTF-8.
     #[error("frame payload is not valid UTF-8")]
     NotUtf8,
 }
 
 /// Encode a JSON object string into a `[ascii-decimal-size]{json}` frame.
-pub fn encode_frame(json: &str) -> Vec<u8> {
+///
+/// [`frame_bounds`] reads each frame that this function builds. So the text must start with `{`
+/// and be at most [`MAX_FRAME`] bytes long; if not, the result is the error that `frame_bounds`
+/// would give for such a frame. The function does not check that the text is JSON.
+pub fn encode_frame(json: &str) -> Result<Vec<u8>, FrameError> {
+    check_payload(json.as_bytes())?;
     let mut out = json.len().to_string().into_bytes();
     out.extend_from_slice(json.as_bytes());
-    out
+    Ok(out)
+}
+
+/// The rule for a payload that [`encode_frame`] accepts. It is on bytes, with no allocation, so
+/// that Kani can check it.
+fn check_payload(payload: &[u8]) -> Result<(), FrameError> {
+    match payload.first() {
+        None => Err(FrameError::Empty),
+        Some(b'{') if payload.len() > MAX_FRAME => Err(FrameError::Oversize),
+        Some(b'{') => Ok(()),
+        Some(&other) => Err(FrameError::Unexpected(other)),
+    }
 }
 
 /// Allocation-free framing core: locate the payload of the first complete frame in `buf`.
@@ -42,7 +66,8 @@ pub fn encode_frame(json: &str) -> Vec<u8> {
 ///   and consumes only its own bytes, so multi-frame buffers split unambiguously.
 /// - **Incompleteness** — every strict prefix of a valid frame yields `Ok(None)` (no early/spurious frame).
 /// - **Errors** — a leading non-digit byte ⇒ [`FrameError::Unexpected`]; a declared size over
-///   [`MAX_FRAME`] ⇒ [`FrameError::Oversize`].
+///   [`MAX_FRAME`], or more than [`MAX_SIZE_DIGITS`] digits with or without a `{` ⇒
+///   [`FrameError::Oversize`]; a declared size of 0 ⇒ [`FrameError::Empty`].
 /// - **Panic-freedom** — never panics on any input.
 pub fn frame_bounds(buf: &[u8]) -> Result<Option<(usize, usize)>, FrameError> {
     let mut i = 0;
@@ -51,6 +76,10 @@ pub fn frame_bounds(buf: &[u8]) -> Result<Option<(usize, usize)>, FrameError> {
     }
     let size_start = i;
     while i < buf.len() && buf[i].is_ascii_digit() {
+        if i - size_start == MAX_SIZE_DIGITS {
+            // One digit too many. Return now: the digits that follow are not read.
+            return Err(FrameError::Oversize);
+        }
         i += 1;
     }
     if i == buf.len() {
@@ -73,6 +102,10 @@ pub fn frame_bounds(buf: &[u8]) -> Result<Option<(usize, usize)>, FrameError> {
     };
     if size > MAX_FRAME {
         return Err(FrameError::Oversize);
+    }
+    if size == 0 {
+        // An empty payload cannot start with `{`.
+        return Err(FrameError::Empty);
     }
     let end = i + size;
     if end > buf.len() {
@@ -134,7 +167,10 @@ mod proofs {
     #[kani::unwind(8)]
     fn encode_then_bounds_roundtrips() {
         let payload = "{ab";
-        let framed = encode_frame(payload); // "3{ab"
+        let Ok(framed) = encode_frame(payload) else {
+            kani::assert(false, "a text that starts with `{` is framed");
+            return;
+        }; // "3{ab"
         match frame_bounds(&framed) {
             Ok(Some((start, end))) => {
                 assert!(end == framed.len());
@@ -204,14 +240,14 @@ mod tests {
 
     #[test]
     fn encodes_size_prefix() {
-        assert_eq!(encode_frame("{}"), b"2{}".to_vec());
-        assert_eq!(encode_frame(r#"{"a":1}"#), b"7{\"a\":1}".to_vec());
+        assert_eq!(encode_frame("{}"), Ok(b"2{}".to_vec()));
+        assert_eq!(encode_frame(r#"{"a":1}"#), Ok(b"7{\"a\":1}".to_vec()));
     }
 
     #[test]
     fn round_trips() {
         let json = r#"{"do":"hello","params":[1,"x"]}"#;
-        let bytes = encode_frame(json);
+        let bytes = encode_frame(json).unwrap();
         let (got, consumed) = decode_frame(&bytes).unwrap().unwrap();
         assert_eq!(got, json);
         assert_eq!(consumed, bytes.len());
@@ -220,7 +256,7 @@ mod tests {
     #[test]
     fn skips_leading_newlines() {
         let mut bytes = b"\r\n".to_vec();
-        bytes.extend(encode_frame("{}"));
+        bytes.extend(encode_frame("{}").unwrap());
         let (got, consumed) = decode_frame(&bytes).unwrap().unwrap();
         assert_eq!(got, "{}");
         assert_eq!(consumed, bytes.len());
@@ -247,11 +283,56 @@ mod tests {
 
     #[test]
     fn decodes_two_frames_from_one_buffer() {
-        let mut bytes = encode_frame("{}");
-        bytes.extend(encode_frame(r#"{"x":2}"#));
+        let mut bytes = encode_frame("{}").unwrap();
+        bytes.extend(encode_frame(r#"{"x":2}"#).unwrap());
         let (first, n) = decode_frame(&bytes).unwrap().unwrap();
         assert_eq!(first, "{}");
         let (second, _) = decode_frame(&bytes[n..]).unwrap().unwrap();
         assert_eq!(second, r#"{"x":2}"#);
+    }
+
+    #[test]
+    fn a_size_may_have_as_many_digits_as_max_frame_and_no_more() {
+        assert_eq!(MAX_SIZE_DIGITS, MAX_FRAME.to_string().len());
+        // Seven digits and no `{` yet: the frame can still become valid.
+        assert_eq!(frame_bounds(b"1048576"), Ok(None));
+        // Eight digits can never be a size up to MAX_FRAME, with or without a `{`.
+        assert_eq!(frame_bounds(b"10485760"), Err(FrameError::Oversize));
+        assert_eq!(frame_bounds(b"00000001"), Err(FrameError::Oversize));
+        assert_eq!(frame_bounds(b"00000002{}"), Err(FrameError::Oversize));
+        assert_eq!(frame_bounds(b"\r\n99999999"), Err(FrameError::Oversize));
+    }
+
+    #[test]
+    fn a_size_of_zero_is_refused() {
+        assert_eq!(frame_bounds(b"0{"), Err(FrameError::Empty));
+        assert_eq!(frame_bounds(b"000{"), Err(FrameError::Empty));
+        assert_eq!(frame_bounds(b"0000000{"), Err(FrameError::Empty));
+        // The size 1 is a frame for the codec. Its payload is not JSON; the reader refuses that.
+        assert_eq!(frame_bounds(b"1{"), Ok(Some((1, 2))));
+        assert_eq!(frame_bounds(b"0000002{}"), Ok(Some((7, 9))));
+    }
+
+    #[test]
+    fn the_encoder_refuses_a_text_that_does_not_start_an_object() {
+        assert_eq!(encode_frame("[]"), Err(FrameError::Unexpected(b'[')));
+        assert_eq!(encode_frame(" {}"), Err(FrameError::Unexpected(b' ')));
+        assert_eq!(encode_frame(""), Err(FrameError::Empty));
+        // The encoder does not check JSON: `{` alone is a frame, and the decoder reads it.
+        let bytes = encode_frame("{").unwrap();
+        assert_eq!(bytes, b"1{".to_vec());
+        assert_eq!(frame_bounds(&bytes), Ok(Some((1, 2))));
+    }
+
+    #[test]
+    fn the_encoder_refuses_a_text_that_the_decoder_would_refuse_for_its_size() {
+        let largest = format!("{{{}", "a".repeat(MAX_FRAME - 1));
+        let bytes = encode_frame(&largest).unwrap();
+        assert_eq!(
+            frame_bounds(&bytes),
+            Ok(Some((MAX_SIZE_DIGITS, MAX_SIZE_DIGITS + MAX_FRAME)))
+        );
+        let too_large = format!("{{{}", "a".repeat(MAX_FRAME));
+        assert_eq!(encode_frame(&too_large), Err(FrameError::Oversize));
     }
 }

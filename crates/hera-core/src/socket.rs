@@ -27,10 +27,6 @@ const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 /// The most bytes that one read takes from a plugin.
 const READ_CHUNK: usize = 8192;
 
-/// The most bytes that can stand in front of the `{` of a frame: the digits of the size, with
-/// room for zeros in front.
-const MAX_PREFIX: usize = 32;
-
 /// Why the bytes of a peer are not a list of requests.
 #[derive(Debug, PartialEq, thiserror::Error)]
 enum ReadError {
@@ -40,9 +36,6 @@ enum ReadError {
     /// The payload of a frame is not a request.
     #[error("the payload is not a request")]
     Json,
-    /// More than [`MAX_PREFIX`] bytes arrived and no payload started.
-    #[error("no size and no payload after 32 bytes")]
-    NoFrame,
 }
 
 /// Turns the bytes of one connection into requests. It does no I/O.
@@ -80,12 +73,8 @@ impl FrameReader {
                     .take_while(|byte| matches!(byte, b'\n' | b'\r'))
                     .count();
                 self.buf.drain(..line_ends);
-                // A frame has its `{` within the first bytes. Without one, the decoder would
-                // answer "not complete yet" for ever, for example to a peer that sends digits.
-                let prefix = self.buf.get(..=MAX_PREFIX);
-                if prefix.is_some_and(|prefix| !prefix.contains(&b'{')) {
-                    return Err(ReadError::NoFrame);
-                }
+                // What is left is the start of one frame. The decoder refuses a size of more
+                // than 7 digits, so a peer that sends digits without end is not waited for.
                 Ok(None)
             }
         }
@@ -329,7 +318,7 @@ impl SocketServer {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use hera_proto::frame::{encode_frame, MAX_FRAME};
+    use hera_proto::frame::{encode_frame, MAX_FRAME, MAX_SIZE_DIGITS};
     use serde_json::{json, Value};
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
     use tokio::task::JoinHandle;
@@ -347,7 +336,7 @@ mod tests {
     }
 
     fn frame(request: &Request) -> Vec<u8> {
-        encode_frame(&serde_json::to_string(request).unwrap())
+        encode_frame(&serde_json::to_string(request).unwrap()).unwrap()
     }
 
     /// Gives all requests that the reader holds now.
@@ -424,7 +413,7 @@ mod tests {
     fn reader_refuses_a_payload_that_is_not_a_request() {
         let mut reader = FrameReader::default();
         let mut bytes = frame(&hello());
-        bytes.extend(encode_frame(r#"{"x":1}"#));
+        bytes.extend(encode_frame(r#"{"x":1}"#).unwrap());
         reader.extend(&bytes);
         assert_eq!(reader.next_request(), Ok(Some(hello())));
         assert_eq!(reader.next_request(), Err(ReadError::Json));
@@ -433,10 +422,13 @@ mod tests {
     #[test]
     fn reader_refuses_digits_without_a_payload() {
         let mut reader = FrameReader::default();
-        reader.extend(&[b'1'; MAX_PREFIX]);
+        reader.extend(&[b'1'; MAX_SIZE_DIGITS]);
         assert_eq!(reader.next_request(), Ok(None));
         reader.extend(b"1");
-        assert_eq!(reader.next_request(), Err(ReadError::NoFrame));
+        assert_eq!(
+            reader.next_request(),
+            Err(ReadError::Frame(FrameError::Oversize))
+        );
     }
 
     #[test]
@@ -446,7 +438,7 @@ mod tests {
         let big = request(&action, vec![]);
         let payload = format!(r#"{{"do":"{action}"}}"#);
         assert_eq!(payload.len(), MAX_FRAME);
-        let bytes = encode_frame(&payload);
+        let bytes = encode_frame(&payload).unwrap();
 
         let mut reader = FrameReader::default();
         let mut requests = Vec::new();
@@ -663,8 +655,8 @@ mod tests {
         let (server, mut inbound) = server(16);
         let wrong: [Vec<u8>; 3] = [
             b"GET / HTTP/1.1\r\n\r\n".to_vec(),
-            vec![b'1'; MAX_PREFIX + 1],
-            encode_frame(r#"{"x":1}"#),
+            vec![b'1'; MAX_SIZE_DIGITS + 1],
+            encode_frame(r#"{"x":1}"#).unwrap(),
         ];
         for (id, bytes) in (1..).zip(wrong) {
             let (mut client, task) = connect(&server, BUFFER);

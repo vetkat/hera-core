@@ -1,4 +1,4 @@
-use crate::frame::encode_frame;
+use crate::frame::{encode_frame, FrameError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -66,14 +66,26 @@ pub struct Event {
     pub params: Vec<Value>,
 }
 
+/// Why a [`Response`] or an [`Event`] did not become a frame.
+#[derive(Debug, thiserror::Error)]
+pub enum EncodeError {
+    /// The value did not become JSON text.
+    #[error("not JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    /// The JSON text is not a frame. [`FrameError::Oversize`]: it is longer than
+    /// [`MAX_FRAME`](crate::frame::MAX_FRAME).
+    #[error("not a frame: {0}")]
+    Frame(#[from] FrameError),
+}
+
 /// Serialize a [`Response`] to JSON and wrap it in a length-prefixed frame.
-pub fn encode_response(r: &Response) -> Result<Vec<u8>, serde_json::Error> {
-    Ok(encode_frame(&serde_json::to_string(r)?))
+pub fn encode_response(r: &Response) -> Result<Vec<u8>, EncodeError> {
+    Ok(encode_frame(&serde_json::to_string(r)?)?)
 }
 
 /// Serialize an [`Event`] to JSON and wrap it in a length-prefixed frame.
-pub fn encode_event(e: &Event) -> Result<Vec<u8>, serde_json::Error> {
-    Ok(encode_frame(&serde_json::to_string(e)?))
+pub fn encode_event(e: &Event) -> Result<Vec<u8>, EncodeError> {
+    Ok(encode_frame(&serde_json::to_string(e)?)?)
 }
 
 #[cfg(test)]
@@ -121,5 +133,23 @@ mod tests {
         let (jsons, _) = crate::frame::decode_frame(&framed).unwrap().unwrap();
         let back: Event = serde_json::from_str(&jsons).unwrap();
         assert_eq!(back, e);
+    }
+
+    #[test]
+    fn a_response_or_event_larger_than_a_frame_is_refused() {
+        let large = "a".repeat(crate::frame::MAX_FRAME);
+        let response = Response::ok("config").with("value", json!(large));
+        assert!(matches!(
+            encode_response(&response),
+            Err(EncodeError::Frame(FrameError::Oversize))
+        ));
+        let event = Event {
+            event: "MESSAGE".into(),
+            params: vec![json!(large)],
+        };
+        assert!(matches!(
+            encode_event(&event),
+            Err(EncodeError::Frame(FrameError::Oversize))
+        ));
     }
 }
