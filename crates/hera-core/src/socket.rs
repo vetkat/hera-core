@@ -165,7 +165,7 @@ impl PluginSocket for Writers {
 /// runtime gets one [`Input::PluginConnected`], then the requests in the order of the plugin,
 /// then one [`Input::PluginDisconnected`], and nothing after that.
 ///
-/// The limits of one connection: the server holds at most 32 bytes and one frame of
+/// The limits of one connection: the server holds at most 7 digits and one frame of
 /// [`MAX_FRAME`](hera_proto::frame::MAX_FRAME) bytes that the plugin sent and the runtime did not
 /// take yet; 256 frames can wait for the plugin; the write of one frame has 10 seconds. A
 /// connection that goes over a limit ends.

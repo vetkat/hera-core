@@ -218,7 +218,10 @@ buffer holds no complete frame. The caller calls it until it gives `None` or an 
 * When the decoder answers "not complete yet", `next_request` removes the line ends at the front.
   The decoder skips line ends before a frame, so this changes no result. A plugin can then send a
   line end from time to time, to keep its connection alive, and does not fill the buffer.
-* Then, if the buffer holds more than `MAX_PREFIX` = 32 bytes and none of the first 33 is `{`, it
+* *Changed on 2027-01-01 by the [protocol hardening](protocol-hardening.md): the codec now
+  refuses a size of more than 7 digits, so the rule of this bullet, `MAX_PREFIX` and `NoFrame`
+  are gone, and the reader holds at most 7 + `MAX_FRAME` bytes and one read.*
+  Then, if the buffer holds more than `MAX_PREFIX` = 32 bytes and none of the first 33 is `{`, it
   gives `NoFrame`. The size of a frame has at most 7 digits; the 32 leaves room for zeros in
   front. This ends the digits-only stream of issue #23 after 33 bytes. Once the `{` is there, the
   decoder knows the size and refuses one over `MAX_FRAME`, so the buffer never holds more than
@@ -425,7 +428,10 @@ and stops in a buffer. `FramedRead` then gives a stream of frames.
   plugins reach. The plan has that rule under Task 16, the task for deployment; T10 adds the
   reason there. [Issue #31](https://github.com/vetkat/hera-core/issues/31) holds a
   limit on the number of connections, and a time limit and a size limit for the first frame.
-* **Requests after a close.** `close` does not stop requests that the task already read. The
+* **Requests after a close.** *Decided on 2027-01-01 by the
+  [protocol hardening](protocol-hardening.md): the router forgets a connection when it asks for
+  its close, and handles nothing of it after that. The text below is the state before.*
+  `close` does not stop requests that the task already read. The
   router keeps a connection in its state after it asked for a close, until `PluginDisconnected`.
   That can take 10 seconds or more. In that time the router still handles requests of the
   connection that were already read, and still sends events and commands to it, which the socket
