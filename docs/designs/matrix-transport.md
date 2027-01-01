@@ -584,7 +584,10 @@ send.
   tried its queries with both versions.
 * **Secrets on the volume.** The SDK store holds the encryption keys of the device.
   *Mitigation*: the SDK store is encrypted with the passphrase, which is in the Kubernetes Secret
-  and not on the volume. The passphrase cannot change later without a new SDK store.
+  and not on the volume. The passphrase cannot change later without a new SDK store. (Added on 2027-01-02: this is a
+  limit of the bot, not of the store format. The SDK wraps a random store key with the
+  passphrase and keeps it under the key `cipher` of each database file. A tool can wrap it
+  again while the bot is stopped; `ROADMAP.md` has it as an idea.)
 * **The clock.** The age rule compares the clock of the host with the time stamp of a homeserver.
   A host clock that is more than two minutes wrong drops every event. *Mitigation*: the nodes
   use NTP. The first command of the manual test gets no answer when the clock is wrong.

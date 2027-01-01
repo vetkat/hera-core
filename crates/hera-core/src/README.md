@@ -244,10 +244,17 @@ Known limits. The code does not check these:
 - A message that the bot can decrypt only later gives no input, and neither does one that it
   cannot decrypt at all.
 - A command that a user sends while the bot is stopped, or while the network is down, for more
-  than 120 seconds gets no answer.
+  than 120 seconds gets no answer. The limit is the constant `MAX_AGE` in `matrix.rs`; the
+  configuration cannot change it. The rule compares with the clock of the machine of the bot,
+  so a clock that is wrong by more than 120 seconds makes the bot ignore every event.
 - A reply of the bot shows no quoted text in a Matrix client that does not read the relation.
   A reply to a message in a thread does not go into the thread.
-- The store passphrase cannot change. A new passphrase needs a new store and a new device.
+- The bot has no way to change the store passphrase. The SDK encrypts the store with a random
+  key and keeps that key in each database file, wrapped with the passphrase; it has no call
+  that wraps the key again. Today a new passphrase needs a new store directory and a new
+  manual login, which makes a new device; the recovery key gives that device the cross-signing
+  keys. A tool that wraps the key again, with the bot stopped, is an idea in
+  [ROADMAP.md](../../../ROADMAP.md).
 - The queue of a connection is bounded in frames, not in bytes. Accepted: the frames come from
   the router, and the codec builds none larger than `MAX_FRAME` and its digits.
 - When the socket closes a connection whose queue is full, the router does not hear of it until
