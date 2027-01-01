@@ -224,6 +224,56 @@ mod proofs {
         ));
     }
 
+    /// The encoder accepts exactly a text that is not empty and starts with `{`, for each text of
+    /// 0 to 4 printable bytes. (The size rule needs a text of more than `MAX_FRAME` bytes; a unit
+    /// test checks it.)
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn encoder_accepts_exactly_an_object_start() {
+        let bytes = [ascii(), ascii(), ascii(), ascii()];
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        let accepted = check_payload(&bytes[..len]).is_ok();
+        assert!(accepted == (len > 0 && bytes[0] == b'{'));
+    }
+
+    /// The smallest text that the encoder accepts, `{`, is located back exactly.
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn encode_smallest_then_bounds_roundtrips() {
+        let Ok(framed) = encode_frame("{") else {
+            kani::assert(false, "a text that starts with `{` is framed");
+            return;
+        }; // "1{"
+        assert!(frame_bounds(&framed) == Ok(Some((1, 2))));
+    }
+
+    /// A declared size of 0, written with 1 to 7 zeros, is rejected as `Empty`.
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn zero_size_is_empty() {
+        let mut buf = [b'0'; 8];
+        let zeros: usize = kani::any();
+        kani::assume((1..=MAX_SIZE_DIGITS).contains(&zeros));
+        buf[zeros] = b'{';
+        assert!(frame_bounds(&buf[..=zeros]) == Err(FrameError::Empty));
+    }
+
+    /// More than `MAX_SIZE_DIGITS` digits are rejected as `Oversize`, whatever the digits are and
+    /// whatever follows them. So a peer that sends digits without end is not waited for.
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn too_many_digits_are_oversize() {
+        let mut buf: [u8; 10] = kani::any();
+        let mut i = 0;
+        while i <= MAX_SIZE_DIGITS {
+            kani::assume(buf[i].is_ascii_digit());
+            i += 1;
+        }
+        buf[9] = kani::any();
+        assert!(frame_bounds(&buf) == Err(FrameError::Oversize));
+    }
+
     /// Panic-freedom: the core never panics on any 8-byte input.
     #[kani::proof]
     #[kani::unwind(10)]
