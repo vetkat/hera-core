@@ -37,6 +37,16 @@ An entry describes a change that a plugin author or an operator of the bot can s
 
 ### Changed
 
+- The router handles nothing of a connection after it asked to close it. Before, a correct
+  `hello` that came in the same packet as a refused one got a success response
+  ([design](docs/designs/protocol-hardening.md)).
+- One connection for each plugin id. When a plugin sends a correct `hello` with an id that
+  another connection has, the core closes that other connection.
+- A second `hello` on a connection gets the error `already authenticated`, not `unknown request`.
+- The list of rooms of the bot is an allow-list. A plugin gets no event of another room, and a
+  request `message`, `message_formatted`, `reply`, `react`, `redact` or `members` for another
+  room gets the error `room not allowed`. With an empty list the bot works in no room.
+- An empty command prefix turns commands off. Before, each message was read as a command.
 - `hello` refuses a plugin id that contains a dot. With a dot, plugin `a` could reach the keys
   of plugin `a.b`.
 
