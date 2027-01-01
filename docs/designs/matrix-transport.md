@@ -1,7 +1,7 @@
 # Matrix transport (T11)
 
 * **Author:** Vetkat, drafted by Claude
-* **Status:** In Review
+* **Status:** Accepted
 * **Date:** 2027-01-01
 
 --------------------------------------------------------------------------------

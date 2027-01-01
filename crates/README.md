@@ -10,4 +10,4 @@ Rust version, the dependency versions and the lints for both.
 - hera-proto: [hera-proto/README.md](./hera-proto/README.md) - the wire protocol between the core
   and its plugins: the framing codec and the message types. No I/O.
 - hera-core: [hera-core/README.md](./hera-core/README.md) - the router of the bot, the
-  property store and the plugin socket. It depends on `hera-proto`.
+  property store, the plugin socket and the Matrix transport. It depends on `hera-proto`.
