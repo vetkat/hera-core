@@ -15,7 +15,7 @@ The codec is split so the verifiable logic is allocation-free:
 - **`decode_frame`** — a thin wrapper that runs `frame_bounds`, then `from_utf8` + `to_owned` to
   materialize the payload as a `String`. Covered by unit tests, not Kani (see "Why" below).
 
-Kani proofs (in `crates/hera-proto/src/frame.rs`, behind `#[cfg(kani)]`), all verifying in < 35s each:
+Kani proofs (in `crates/hera-proto/src/frame.rs`, behind `#[cfg(kani)]`), each verified in under 80 seconds by the `kani` job (2027-01-01):
 
 | Harness | Property |
 | --- | --- |
