@@ -5,6 +5,8 @@ use crate::traits::PluginSocket;
 use hera_proto::frame::{frame_bounds, FrameError};
 use hera_proto::message::Request;
 use std::collections::HashMap;
+use std::future::Future;
+use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -207,9 +209,22 @@ impl SocketServer {
     /// An error of `accept` is about one connection, or about a lack of file descriptors. It is
     /// logged, and the loop goes on after a short wait. No error ends the server.
     pub async fn run(self, listener: TcpListener) {
+        // This function only joins the listener to the loop, so that the tests of the loop need
+        // no real socket.
+        self.accept_loop(|| async { listener.accept().await.map(|(stream, _address)| stream) })
+            .await;
+    }
+
+    /// The accept loop, over any source of connections. `accept` gives the next connection.
+    async fn accept_loop<S, F, Fut>(self, mut accept: F)
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        F: FnMut() -> Fut,
+        Fut: Future<Output = io::Result<S>>,
+    {
         loop {
-            match listener.accept().await {
-                Ok((stream, _address)) => {
+            match accept().await {
+                Ok(stream) => {
                     let server = self.clone();
                     tokio::spawn(async move { server.serve(stream).await });
                 }
@@ -316,7 +331,6 @@ mod tests {
     use super::*;
     use hera_proto::frame::{encode_frame, MAX_FRAME};
     use serde_json::{json, Value};
-    use std::future::Future;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
     use tokio::task::JoinHandle;
     use tokio::time::Instant;
@@ -740,40 +754,78 @@ mod tests {
         assert!(locked(&server.writers().table).is_empty());
     }
 
-    /// The one test on a real listener: it uses the loopback interface and the real clock. Each
-    /// wait has a limit of 10 seconds, which is a limit of the test and not `WRITE_TIMEOUT`.
-    #[tokio::test]
-    async fn listener_accepts_a_plugin() {
-        async fn soon<T>(future: impl Future<Output = T>) -> T {
-            tokio::time::timeout(Duration::from_secs(10), future)
-                .await
-                .unwrap()
+    /// An accept source for the tests: it gives what the test sends, and never ends.
+    fn accepts(
+        source: mpsc::Receiver<io::Result<tokio::io::DuplexStream>>,
+    ) -> impl FnMut() -> std::pin::Pin<
+        Box<dyn Future<Output = io::Result<tokio::io::DuplexStream>> + Send>,
+    > {
+        let source = Arc::new(tokio::sync::Mutex::new(source));
+        move || {
+            let source = Arc::clone(&source);
+            Box::pin(async move {
+                match source.lock().await.recv().await {
+                    Some(result) => result,
+                    None => std::future::pending().await,
+                }
+            })
         }
+    }
 
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+    #[tokio::test(start_paused = true)]
+    async fn accept_loop_serves_each_connection() {
         let (server, mut inbound) = server(16);
         let writers = server.writers();
-        tokio::spawn(server.run(listener));
+        let (give, source) = mpsc::channel(4);
+        tokio::spawn(server.accept_loop(accepts(source)));
 
-        let mut client = soon(tokio::net::TcpStream::connect(address)).await.unwrap();
-        assert_eq!(soon(inbound.recv()).await, Some(Input::PluginConnected(1)));
-
-        soon(client.write_all(&frame(&hello()))).await.unwrap();
+        let (mut first, theirs) = tokio::io::duplex(1024);
+        give.send(Ok(theirs)).await.unwrap();
         assert_eq!(
-            soon(inbound.recv()).await,
+            within(inbound.recv()).await,
+            Some(Input::PluginConnected(1))
+        );
+        let (_second, theirs) = tokio::io::duplex(1024);
+        give.send(Ok(theirs)).await.unwrap();
+        assert_eq!(
+            within(inbound.recv()).await,
+            Some(Input::PluginConnected(2))
+        );
+
+        within(first.write_all(&frame(&hello()))).await.unwrap();
+        assert_eq!(
+            within(inbound.recv()).await,
             Some(Input::PluginRequest(1, hello()))
         );
-
         writers.send(1, b"answer".to_vec());
         let mut bytes = [0u8; 6];
-        soon(client.read_exact(&mut bytes)).await.unwrap();
+        within(first.read_exact(&mut bytes)).await.unwrap();
         assert_eq!(&bytes, b"answer");
 
-        drop(client);
+        drop(first);
         assert_eq!(
-            soon(inbound.recv()).await,
+            within(inbound.recv()).await,
             Some(Input::PluginDisconnected(1))
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accept_loop_waits_after_an_error_and_goes_on() {
+        let (server, mut inbound) = server(16);
+        let (give, source) = mpsc::channel(4);
+        let started = tokio::time::Instant::now();
+        tokio::spawn(server.accept_loop(accepts(source)));
+
+        give.send(Err(io::Error::other("no file descriptors")))
+            .await
+            .unwrap();
+        let (_plugin, theirs) = tokio::io::duplex(1024);
+        give.send(Ok(theirs)).await.unwrap();
+
+        assert_eq!(
+            within(inbound.recv()).await,
+            Some(Input::PluginConnected(1))
+        );
+        assert_eq!(started.elapsed(), ACCEPT_RETRY);
     }
 }
