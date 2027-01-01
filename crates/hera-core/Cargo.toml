@@ -12,6 +12,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 rusqlite.workspace = true
+matrix-sdk.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true

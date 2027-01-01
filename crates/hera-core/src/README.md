@@ -18,17 +18,25 @@ table of open connections; it implements the trait `PluginSocket` of `traits.rs`
 runtime will use to send a frame to a plugin or to close a connection. Nothing connects the socket
 to the router yet.
 
-The runtime and the Matrix transport are not in this directory yet. The tasks T11 and T12 in
-[ROADMAP.md](../../../ROADMAP.md) add them. The designs are in
-[docs/designs/property-store.md](../../../docs/designs/property-store.md) and
-[docs/designs/plugin-socket.md](../../../docs/designs/plugin-socket.md).
+`matrix.rs` holds the Matrix transport. `MatrixClient` is one device of the Matrix account of the
+bot, on the crate `matrix-sdk`. It turns the events of Matrix into `Input` values and sends them
+into a channel, and it implements the trait `MatrixTransport` of `traits.rs`, which the runtime
+will use to send to a room and to look up the members of one. `FakeMatrix` in `traits.rs` is the
+implementation for tests. Nothing connects the transport to the router yet.
+
+Only the runtime is not in this directory yet. The task T12 in
+[ROADMAP.md](../../../ROADMAP.md) adds it. The designs are in
+[docs/designs/property-store.md](../../../docs/designs/property-store.md),
+[docs/designs/plugin-socket.md](../../../docs/designs/plugin-socket.md),
+[docs/designs/matrix-transport.md](../../../docs/designs/matrix-transport.md) and
+[docs/designs/protocol-hardening.md](../../../docs/designs/protocol-hardening.md).
 
 ## Interface
 
 `lib.rs`
 
-- `pub mod action`, `pub mod input`, `pub mod router`, `pub mod socket`, `pub mod state`,
-  `pub mod store`, `pub mod traits`. The crate root re-exports nothing.
+- `pub mod action`, `pub mod input`, `pub mod matrix`, `pub mod router`, `pub mod socket`,
+  `pub mod state`, `pub mod store`, `pub mod traits`. The crate root re-exports nothing.
 
 `router.rs`
 
@@ -71,6 +79,25 @@ The runtime and the Matrix transport are not in this directory yet. The tasks T1
   - `SocketServer::writers(&self) -> Writers`
   - `SocketServer::run(self, listener: TcpListener)`, asynchronous. It never returns.
 - `pub struct Writers`, with `Clone` and `Default`. It implements `PluginSocket`.
+
+`store.rs`
+
+- `pub trait MatrixTransport: Send + Sync`, with asynchronous methods:
+  - `send(&self, action: MatrixAction) -> anyhow::Result<()>`
+  - `members(&self, room: &str) -> anyhow::Result<Vec<String>>`
+- `pub struct FakeMatrix`, with `Default`. It implements `MatrixTransport`, for tests.
+  - `sent(&self) -> Vec<MatrixAction>`: the actions that were sent, in order.
+  - `set_members(&self, room: &str, members: &[&str])`
+  - `set_failing(&self, failing: bool)`: while set, `send` and `members` return an error.
+
+`matrix.rs`
+
+- `pub struct MatrixConfig { pub homeserver_url: String, pub user_id: String, pub device_id: String, pub access_token: String, pub store_dir: PathBuf, pub store_passphrase: String, pub recovery_key: Option<String> }`.
+  Its `Debug` text shows no secret.
+- `pub struct MatrixClient`, with `Clone`. It implements `MatrixTransport`.
+  - `MatrixClient::connect(config: &MatrixConfig) -> anyhow::Result<Self>`
+  - `MatrixClient::run_sync(&self, inbound: mpsc::Sender<Input>) -> anyhow::Result<()>`: call
+    it once. It returns only with an error. To stop it, drop its future.
 
 `store.rs`
 
@@ -168,6 +195,28 @@ and `DISCONNECT`.
 - Bytes that are not a frame, and a payload that is not a request, end the connection with no
   response.
 - The socket never logs bytes of a frame. The first frame of a plugin holds the token.
+- The bot has no password. `MatrixClient::connect` restores the session of one device from the
+  user id, the device id and the access token of the configuration, asks the homeserver whose
+  token it is, and fails when the answer names another user or device. It uses the recovery
+  key only when the device does not have the cross-signing keys.
+- An event of Matrix gives an input only when all of these hold: the bot did not send it; its
+  time stamp differs at most 120 seconds from the clock, before or after; and, for a message,
+  its type is `m.text` and it is not an edit (`message_input`, `reaction_input`,
+  `redaction_input`, `is_current`). The age rule is why the bot does not answer old commands
+  after a long stop.
+- The transport does not filter by room. It gives the events of every room that the account
+  is joined to, and the router filters with `RouterState::rooms`.
+- `MatrixInput::Connected` comes once when `run_sync` starts and once for each change from a
+  sync that failed to one that worked. `MatrixInput::Disconnected` comes once for each change
+  the other way (`link_input`). The SDK tries a request three times before a sync counts as
+  failed, so `Disconnected` can come minutes after the link went down.
+- `run_sync` returns only when the homeserver refuses the access token. Any other error of a
+  sync is logged, and the next sync starts after 5 seconds.
+- `send` and `members` refuse a room id or an event id that is not valid, and a room that the
+  bot is not joined to, before any request. Each has 30 seconds; after that the result of a
+  `send` is not known.
+- A reply carries the relation to its target and no quoted text (`outgoing`).
+- `matrix.rs` is the only file that names a type of the SDK.
 - Lints: `#![deny(missing_docs)]` in `lib.rs`; the workspace lints forbid `unsafe` and deny
   `unwrap`, `expect`, `panic!`, `todo!` and `unimplemented!`.
 
@@ -187,6 +236,13 @@ Known limits. The code does not check these:
 - A connection that said `hello` can be silent for ever. Nothing ends it.
 - A connection that waits to give `PluginConnected` to a full channel holds its place with no
   time limit.
+- A message that the bot can decrypt only later gives no input, and neither does one that it
+  cannot decrypt at all.
+- A command that a user sends while the bot is stopped, or while the network is down, for more
+  than 120 seconds gets no answer.
+- A reply of the bot shows no quoted text in a Matrix client that does not read the relation.
+  A reply to a message in a thread does not go into the thread.
+- The store passphrase cannot change. A new passphrase needs a new store and a new device.
 - The queue of a connection is bounded in frames, not in bytes. Accepted: the frames come from
   the router, and the codec builds none larger than `MAX_FRAME` and its digits.
 - When the socket closes a connection whose queue is full, the router does not hear of it until
@@ -209,12 +265,25 @@ Known limits. The code does not check these:
 - `SocketServer::run` accepts TCP connections on the listener that the caller gives it, and starts
   one tokio task for each. A task reads and writes its connection and sends `Input` values into
   the inbound channel. When that channel is full, the task waits and reads no more.
+- `MatrixClient` talks to the homeserver over HTTPS: one long request for the sync at all
+  times, and one request or more for each `send` and `members`. It reads the system clock for
+  the age rule. It keeps the SDK store, with the encryption keys of the device, as SQLite
+  files in `store_dir`, encrypted with the store passphrase. It logs with `tracing`: the
+  joined rooms after the first sync at `info`, a sync that failed at `warn`.
 - The socket is the first code of the crate that logs, with `tracing`: a connect and a disconnect
   with its cause at `info`, a full queue and an error of `accept` at `warn`.
 
 ## Verification
 
 - Run: `cargo test -p hera-core`
+- No test runs `MatrixClient`: `connect`, `run_sync`, `send` and `members` talk to a
+  homeserver. The tests in `matrix.rs` run the pure functions that hold its rules
+  (`is_current`, `message_input`, `reaction_input`, `redaction_input`, `link_input`,
+  `outgoing`) and the `Debug` text of `MatrixConfig`. A check that is only compiled proves
+  that the futures of the client are `Send`. The client was tried by hand against a local
+  homeserver on 2027-01-01: two starts from one access token kept one device and its keys,
+  and messages that were sent between the starts were decrypted. The runbook of T16 repeats
+  that test.
 - The tests in `socket.rs` use in-memory streams and the paused clock of tokio. No test opens a
   real socket. The accept loop is tested through `accept_loop`, which takes any source of
   connections. `run` only joins a `TcpListener` to that loop, and no test calls `run`.

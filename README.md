@@ -21,8 +21,8 @@ Hera is a Matrix bot with a small core and plugins in any language. A plugin con
 and sends requests in the wire protocol of `hera-proto`. The router in `hera-core` takes each
 plugin request and each Matrix event, and returns a list of actions. A runtime performs the
 actions. The property store keeps the state of plugins. The plugin socket accepts the connections
-of plugins. The runtime and the Matrix transport are not written yet;
-[ROADMAP.md](ROADMAP.md) lists them as T11 to T16.
+of plugins. The Matrix transport is one device of the Matrix account of the bot. The runtime
+is not written yet; [ROADMAP.md](ROADMAP.md) lists it and the rest as T12 to T16.
 
 Each directory with source code has a `README.md` with its interface, its invariants and its side
 effects.
@@ -51,6 +51,9 @@ effects.
   exists.
 - `SocketServer` accepts TCP connections, reads and writes them, starts one task for each, and
   writes log lines. Nothing starts it until the runtime (T12) exists.
+- `MatrixClient` talks to the Matrix homeserver over HTTPS, and keeps the keys of its device as
+  encrypted SQLite files in its store directory. Nothing starts it until the runtime (T12)
+  exists.
 - The scripts in `tools/` read `Cargo.toml`, `CHANGELOG.md` and the crate manifests, and write no
   files.
 

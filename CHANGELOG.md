@@ -35,6 +35,13 @@ An entry describes a change that a plugin author or an operator of the bot can s
   within 10 seconds, or when 256 frames wait for the plugin. A close by the core drops the frames
   that still wait.
 
+- `hera-core`: the Matrix transport, on `matrix-sdk` with end-to-end encryption. Nothing starts
+  it yet. The bot has no password: it uses a user id, a device id and an access token that the
+  operator gets with one manual login, and a passphrase for its store. It ignores its own
+  events, events whose time stamp differs more than 120 seconds from the clock, edits, and
+  messages that are not plain text (`m.text`). So it does not answer old commands after a long
+  stop ([design](docs/designs/matrix-transport.md)).
+
 ### Changed
 
 - The plugin socket has limits for a peer that has not made a request
