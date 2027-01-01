@@ -18,10 +18,10 @@ when the `ping` plugin answers `!ping` with `pong` in a real Matrix room.
 - [x] T5: the router handles `hello`, connect and disconnect
 - [x] T6: the router handles `subscribe`, `unsubscribe` and `command`
 - [x] T7: the router routes Matrix events and gates admin commands
-- [ ] T8: outbound requests, the queries and the namespaced property operations ([#1](https://github.com/vetkat/hera-core/issues/1))
-- [ ] T9: the `PropertyStore` trait, the SQLite store and the in-memory fake ([#2](https://github.com/vetkat/hera-core/issues/2))
-- [ ] T10: the plugin socket server ([#3](https://github.com/vetkat/hera-core/issues/3))
-- [ ] T11: the Matrix transport on `matrix-sdk` ([#4](https://github.com/vetkat/hera-core/issues/4))
+- [x] T8: outbound requests, the queries and the namespaced property operations ([#1](https://github.com/vetkat/hera-core/issues/1))
+- [x] T9: the `PropertyStore` trait, the SQLite store and the in-memory fake ([#2](https://github.com/vetkat/hera-core/issues/2))
+- [x] T10: the plugin socket server ([#3](https://github.com/vetkat/hera-core/issues/3))
+- [x] T11: the Matrix transport on `matrix-sdk` ([#4](https://github.com/vetkat/hera-core/issues/4))
 - [ ] T12: the configuration, the runtime loop and `main` ([#5](https://github.com/vetkat/hera-core/issues/5))
 - [ ] T13: `hera-rs`, the Rust plugin SDK ([#6](https://github.com/vetkat/hera-core/issues/6))
 - [ ] T14: `hera-plugin-ping` and the test of the full loop ([#8](https://github.com/vetkat/hera-core/issues/8))
@@ -50,3 +50,8 @@ These are out of scope for 0.1.0, as the plan says.
 - Plugins other than `ping`.
 - An automated integration test of the E2EE path.
 - A `MEMBER` event.
+- A tool that changes the store passphrase of the Matrix transport while the bot is stopped. It
+  opens the store key with the old passphrase and wraps it with the new one, in each database
+  file of the store. Until then, a new passphrase needs a new store and a new device.
+- A time limit for a plugin connection that is silent, with a ping of the protocol. It frees the
+  plugin id of a plugin whose machine or network failed.

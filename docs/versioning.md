@@ -63,6 +63,8 @@ have tests in `tools/tests/`, and the `version` job runs them.
 
 ## Releases
 
+Before a release, run `/egm:egm-drift-report docs/`, as [CLAUDE.md](../CLAUDE.md) describes.
+
 To make a release, open a PR against `main` that does these things:
 
 1. Set the version in the root `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.

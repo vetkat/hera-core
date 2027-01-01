@@ -1,12 +1,16 @@
-use crate::action::Action;
+use crate::action::{Action, MatrixAction, PropertyOp};
 use crate::input::{Input, MatrixInput};
 use crate::state::{CommandReg, Connection, RouterState};
-use hera_proto::message::{Event, Request, Response};
+use hera_proto::frame::FrameError;
+use hera_proto::message::{encode_event, encode_response, EncodeError, Event, Request, Response};
 use serde_json::Value;
 
 /// Pure decision function. Mutates `state`; performs NO I/O.
+///
+/// A connection that the result asks to close is no longer in `state` when this returns. So
+/// nothing that such a connection still sends is handled.
 pub fn decide(state: &mut RouterState, input: Input) -> Vec<Action> {
-    match input {
+    let actions = match input {
         Input::PluginConnected(id) => {
             state.connections.insert(id, Connection::default());
             vec![]
@@ -17,23 +21,50 @@ pub fn decide(state: &mut RouterState, input: Input) -> Vec<Action> {
         }
         Input::PluginRequest(id, req) => decide_request(state, id, req),
         Input::Matrix(m) => decide_matrix(state, m),
+    };
+    for action in &actions {
+        if let Action::CloseConnection(id) = action {
+            state.connections.remove(id);
+        }
     }
+    actions
 }
 
+/// The most characters of `did` in the response that stands in for one that is too large.
+const SHORT_DID: usize = 64;
+
+/// The response `r` for the connection `id`.
+///
+/// A response that is larger than a frame becomes the failure response `response too large`.
+/// The plugin chose the text of `did`, so that response carries only the start of it. The
+/// connection closes only if a response cannot be encoded at all.
 fn reply(id: u64, r: Response) -> Action {
-    match hera_proto::message::encode_response(&r) {
+    let encoded = match encode_response(&r) {
+        Err(EncodeError::Frame(FrameError::Oversize)) => {
+            // The cut is between characters: `chars` never splits one.
+            let did: String = r
+                .did
+                .iter()
+                .flat_map(|did| did.chars())
+                .take(SHORT_DID)
+                .collect();
+            encode_response(&Response::fail(&did, "response too large"))
+        }
+        other => other,
+    };
+    match encoded {
         Ok(bytes) => Action::ToPlugin(id, bytes),
         Err(_) => Action::CloseConnection(id),
     }
 }
 
 fn decide_request(state: &mut RouterState, id: u64, req: Request) -> Vec<Action> {
-    let authed = state
-        .connections
-        .get(&id)
-        .map(|c| c.authed)
-        .unwrap_or(false);
-    if !authed {
+    // A connection that is not in the state is one that the router asked to close, or one that
+    // the runtime never announced. Nothing is done for it, whatever it sends.
+    let Some(conn) = state.connections.get(&id) else {
+        return vec![];
+    };
+    if !conn.authed {
         if req.action != "hello" {
             return vec![Action::CloseConnection(id)];
         }
@@ -45,7 +76,22 @@ fn decide_request(state: &mut RouterState, id: u64, req: Request) -> Vec<Action>
 fn decide_hello(state: &mut RouterState, id: u64, req: Request) -> Vec<Action> {
     let token = req.params.first().and_then(|v| v.as_str()).unwrap_or("");
     let plugin_id = req.params.get(1).and_then(|v| v.as_str()).unwrap_or("");
-    if state.plugin_token.is_empty() || token != state.plugin_token || plugin_id.is_empty() {
+    // A plugin id is the first segment of each property key (`<plugin_id>.<key>`). A dot in the id
+    // would let plugin `a` reach the keys of plugin `a.b`, so such an id is refused.
+    if state.plugin_token.is_empty()
+        || token != state.plugin_token
+        || plugin_id.is_empty()
+        || plugin_id.contains('.')
+    {
+        return vec![Action::CloseConnection(id)];
+    }
+    // One connection for each plugin id, and the first one stays: a second process with the same
+    // id cannot push a plugin out. The id is free again when its connection ends.
+    let in_use = state
+        .connections
+        .iter()
+        .any(|(other, conn)| *other != id && conn.plugin_id.as_deref() == Some(plugin_id));
+    if in_use {
         return vec![Action::CloseConnection(id)];
     }
     if let Some(conn) = state.connections.get_mut(&id) {
@@ -57,6 +103,8 @@ fn decide_hello(state: &mut RouterState, id: u64, req: Request) -> Vec<Action> {
 
 fn decide_authed_request(state: &mut RouterState, id: u64, req: Request) -> Vec<Action> {
     match req.action.as_str() {
+        // `hello` is valid once.
+        "hello" => fail(id, "hello", "already authenticated"),
         "subscribe" => {
             // invariant: connection exists; decide_request gates on `authed` before reaching here
             if let Some(c) = state.connections.get_mut(&id) {
@@ -80,7 +128,203 @@ fn decide_authed_request(state: &mut RouterState, id: u64, req: Request) -> Vec<
             vec![reply(id, Response::ok("unsubscribe"))]
         }
         "command" => decide_command_reg(state, id, req),
+        "message" => match (str_param(&req, 0), str_param(&req, 1)) {
+            (Some(room), Some(body)) => send(
+                state,
+                id,
+                "message",
+                MatrixAction::Message {
+                    room: room.into(),
+                    body: body.into(),
+                },
+            ),
+            _ => fail(id, "message", "expected [room, body]"),
+        },
+        "message_formatted" => match (str_param(&req, 0), str_param(&req, 1), str_param(&req, 2)) {
+            (Some(room), Some(plain), Some(html)) => send(
+                state,
+                id,
+                "message_formatted",
+                MatrixAction::MessageFormatted {
+                    room: room.into(),
+                    plain: plain.into(),
+                    html: html.into(),
+                },
+            ),
+            _ => fail(id, "message_formatted", "expected [room, plain, html]"),
+        },
+        "reply" => match (str_param(&req, 0), str_param(&req, 1), str_param(&req, 2)) {
+            (Some(room), Some(event_id), Some(body)) => send(
+                state,
+                id,
+                "reply",
+                MatrixAction::Reply {
+                    room: room.into(),
+                    in_reply_to: event_id.into(),
+                    body: body.into(),
+                },
+            ),
+            _ => fail(id, "reply", "expected [room, event_id, body]"),
+        },
+        "react" => match (str_param(&req, 0), str_param(&req, 1), str_param(&req, 2)) {
+            (Some(room), Some(event_id), Some(emoji)) => send(
+                state,
+                id,
+                "react",
+                MatrixAction::React {
+                    room: room.into(),
+                    target: event_id.into(),
+                    emoji: emoji.into(),
+                },
+            ),
+            _ => fail(id, "react", "expected [room, event_id, emoji]"),
+        },
+        "redact" => match (str_param(&req, 0), str_param(&req, 1)) {
+            (Some(room), Some(event_id)) => send(
+                state,
+                id,
+                "redact",
+                MatrixAction::Redact {
+                    room: room.into(),
+                    target: event_id.into(),
+                    reason: str_param(&req, 2).map(str::to_owned),
+                },
+            ),
+            _ => fail(id, "redact", "expected [room, event_id, reason?]"),
+        },
+        "rooms" => {
+            let rooms: Vec<Value> = state.rooms.iter().cloned().map(Value::from).collect();
+            vec![reply(
+                id,
+                Response::ok("rooms").with("rooms", Value::from(rooms)),
+            )]
+        }
+        "is_admin" => match str_param(&req, 0) {
+            Some(user) => vec![reply(
+                id,
+                Response::ok("is_admin").with("is_admin", Value::from(is_admin(state, user))),
+            )],
+            None => fail(id, "is_admin", "expected [user_id]"),
+        },
+        "members" => match str_param(&req, 0) {
+            Some(room) => in_allowed_room(
+                state,
+                id,
+                "members",
+                room,
+                vec![Action::MembersQuery {
+                    conn: id,
+                    did: "members".into(),
+                    room: room.into(),
+                }],
+            ),
+            None => fail(id, "members", "expected [room_id]"),
+        },
+        "config" => match str_param(&req, 0).and_then(|key| state.config.get(key)) {
+            Some(value) => vec![reply(
+                id,
+                Response::ok("config").with("value", Value::from(value.clone())),
+            )],
+            None => fail(id, "config", "expected [key] of a configured value"),
+        },
+        "property" => decide_property(state, id, &req),
         other => vec![reply(id, Response::fail(other, "unknown request"))],
+    }
+}
+
+/// The string parameter at position `i`, if the request has one.
+fn str_param(req: &Request, i: usize) -> Option<&str> {
+    req.params.get(i).and_then(Value::as_str)
+}
+
+/// The Matrix effect of an outbound request, plus the `ok` response to the plugin.
+fn send(state: &RouterState, id: u64, did: &str, action: MatrixAction) -> Vec<Action> {
+    let room = room_of(&action).to_owned();
+    let actions = vec![Action::Matrix(action), reply(id, Response::ok(did))];
+    in_allowed_room(state, id, did, &room, actions)
+}
+
+/// The room that a Matrix action is for. Each action has one.
+fn room_of(action: &MatrixAction) -> &str {
+    match action {
+        MatrixAction::Message { room, .. }
+        | MatrixAction::MessageFormatted { room, .. }
+        | MatrixAction::Reply { room, .. }
+        | MatrixAction::React { room, .. }
+        | MatrixAction::Redact { room, .. } => room,
+    }
+}
+
+/// `actions` if `room` is in the list of rooms of the bot; if not, a failure response only.
+///
+/// Each request that names a room goes through here, so no request reaches a room outside the
+/// list.
+fn in_allowed_room(
+    state: &RouterState,
+    id: u64,
+    did: &str,
+    room: &str,
+    actions: Vec<Action>,
+) -> Vec<Action> {
+    if state.rooms.contains(room) {
+        actions
+    } else {
+        fail(id, did, "room not allowed")
+    }
+}
+
+/// A failure response, and nothing else.
+fn fail(id: u64, did: &str, error: &str) -> Vec<Action> {
+    vec![reply(id, Response::fail(did, error))]
+}
+
+/// A `property` request: `["get"|"delete", key]`, `["set", key, value]` or `["keys", prefix?]`.
+///
+/// The namespace is enforced here. Each key and prefix that leaves this function begins with
+/// `<plugin_id>.`, where `plugin_id` belongs to the connection. The raw key of the plugin is never
+/// trusted, so a plugin can address only its own keys.
+fn decide_property(state: &RouterState, id: u64, req: &Request) -> Vec<Action> {
+    let Some(plugin_id) = state
+        .connections
+        .get(&id)
+        .and_then(|c| c.plugin_id.as_deref())
+    else {
+        return fail(id, "property", "not authenticated");
+    };
+    let namespaced = |key: &str| format!("{plugin_id}.{key}");
+    // A key must not be empty: `<plugin_id>.` is the prefix of the namespace, not a key in it.
+    let key = str_param(req, 1).filter(|k| !k.is_empty());
+    let op = match (str_param(req, 0), key) {
+        (Some("get"), Some(key)) => Some(PropertyOp::Get {
+            key: namespaced(key),
+        }),
+        (Some("delete"), Some(key)) => Some(PropertyOp::Delete {
+            key: namespaced(key),
+        }),
+        (Some("set"), Some(key)) => req.params.get(2).map(|value| PropertyOp::Set {
+            key: namespaced(key),
+            // A string is stored as it is. Any other JSON value is stored as its JSON text.
+            value: match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            },
+        }),
+        (Some("keys"), _) => Some(PropertyOp::Keys {
+            prefix: namespaced(str_param(req, 1).unwrap_or("")),
+        }),
+        _ => None,
+    };
+    match op {
+        Some(op) => vec![Action::Property {
+            conn: id,
+            did: "property".into(),
+            op,
+        }],
+        None => fail(
+            id,
+            "property",
+            "expected [get|delete, key], [set, key, value] or [keys, prefix?]",
+        ),
     }
 }
 
@@ -108,10 +352,15 @@ fn decide_command_reg(state: &mut RouterState, id: u64, req: Request) -> Vec<Act
     vec![reply(id, Response::ok("command"))]
 }
 
-fn event_to(id: u64, ev: &Event) -> Action {
-    match hera_proto::message::encode_event(ev) {
-        Ok(bytes) => Action::ToPlugin(id, bytes),
-        Err(_) => Action::CloseConnection(id),
+/// The event `ev` for the connection `id`.
+///
+/// An event that is larger than a frame gives no action: that plugin does not get it, and its
+/// connection stays. The connection closes only if an event cannot be encoded at all.
+fn event_to(id: u64, ev: &Event) -> Option<Action> {
+    match encode_event(ev) {
+        Ok(bytes) => Some(Action::ToPlugin(id, bytes)),
+        Err(EncodeError::Frame(FrameError::Oversize)) => None,
+        Err(_) => Some(Action::CloseConnection(id)),
     }
 }
 
@@ -136,7 +385,7 @@ fn broadcast(state: &RouterState, ev: &str) -> Vec<Action> {
         .connections
         .iter()
         .filter(|(_, c)| c.authed)
-        .map(|(id, _)| event_to(*id, &event))
+        .filter_map(|(id, _)| event_to(*id, &event))
         .collect()
 }
 
@@ -163,7 +412,7 @@ fn dispatch_command(
         }
         if reg.admin_only && !admin {
             if !denied_emitted {
-                out.push(Action::Matrix(crate::action::MatrixAction::Message {
+                out.push(Action::Matrix(MatrixAction::Message {
                     room: room.to_owned(),
                     body: "permission denied".into(),
                 }));
@@ -182,12 +431,22 @@ fn dispatch_command(
                 admin.into(),
             ],
         };
-        out.push(event_to(*id, &ev));
+        out.extend(event_to(*id, &ev));
     }
     out
 }
 
 fn decide_matrix(state: &mut RouterState, m: MatrixInput) -> Vec<Action> {
+    // The list of rooms is an allow-list: what happens in another room is not the bot's business.
+    let room = match &m {
+        MatrixInput::Message { room, .. }
+        | MatrixInput::Reaction { room, .. }
+        | MatrixInput::Redaction { room, .. } => Some(room),
+        MatrixInput::Connected | MatrixInput::Disconnected => None,
+    };
+    if room.is_some_and(|room| !state.rooms.contains(room)) {
+        return vec![];
+    }
     match m {
         MatrixInput::Message {
             room,
@@ -213,9 +472,13 @@ fn decide_matrix(state: &mut RouterState, m: MatrixInput) -> Vec<Action> {
                 params,
             };
             for id in subscribers(state, "MESSAGE").collect::<Vec<_>>() {
-                out.push(event_to(id, &msg_ev));
+                out.extend(event_to(id, &msg_ev));
             }
-            if let Some(rest) = body.strip_prefix(&state.command_prefix) {
+            // An empty prefix turns commands off: it would make each message a command.
+            let command = Some(state.command_prefix.as_str())
+                .filter(|prefix| !prefix.is_empty())
+                .and_then(|prefix| body.strip_prefix(prefix));
+            if let Some(rest) = command {
                 let mut it = rest.split_whitespace();
                 if let Some(keyword) = it.next() {
                     let args: Vec<Value> = it.map(|a| Value::from(a.to_owned())).collect();
@@ -246,7 +509,7 @@ fn decide_matrix(state: &mut RouterState, m: MatrixInput) -> Vec<Action> {
             subscribers(state, "REACTION")
                 .collect::<Vec<_>>()
                 .iter()
-                .map(|id| event_to(*id, &ev))
+                .filter_map(|id| event_to(*id, &ev))
                 .collect()
         }
         MatrixInput::Redaction {
@@ -261,7 +524,7 @@ fn decide_matrix(state: &mut RouterState, m: MatrixInput) -> Vec<Action> {
             subscribers(state, "REDACTION")
                 .collect::<Vec<_>>()
                 .iter()
-                .map(|id| event_to(*id, &ev))
+                .filter_map(|id| event_to(*id, &ev))
                 .collect()
         }
         MatrixInput::Connected => broadcast(state, "CONNECT"),
@@ -272,7 +535,7 @@ fn decide_matrix(state: &mut RouterState, m: MatrixInput) -> Vec<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::action::Action;
+    use crate::action::{Action, MatrixAction, PropertyOp};
     use crate::input::{Input, MatrixInput};
     use crate::state::RouterState;
     use hera_proto::message::Request;
@@ -288,6 +551,7 @@ mod tests {
         RouterState {
             plugin_token: t.into(),
             command_prefix: "!".into(),
+            rooms: ["!r:hs".to_owned()].into(),
             ..Default::default()
         }
     }
@@ -338,7 +602,7 @@ mod tests {
             ),
         );
         assert!(matches!(a.as_slice(), [Action::CloseConnection(1)]));
-        assert!(!s.connections[&1].authed);
+        assert!(!s.connections.contains_key(&1));
     }
 
     #[test]
@@ -493,5 +757,633 @@ mod tests {
         );
         let actions = decide(&mut s, msg("!r:hs", "@boss:hs", "!deploy prod"));
         assert!(matches!(actions.as_slice(), [Action::ToPlugin(1, _)]));
+    }
+
+    // ---- T8: outbound requests, queries, namespaced property ops ----
+
+    fn response(a: &Action) -> serde_json::Value {
+        match a {
+            Action::ToPlugin(_, bytes) => match hera_proto::frame::decode_frame(bytes) {
+                Ok(Some((json, _))) => serde_json::from_str(&json).unwrap_or(json!(null)),
+                _ => json!(null),
+            },
+            _ => json!(null),
+        }
+    }
+
+    fn request(
+        s: &mut RouterState,
+        id: u64,
+        action: &str,
+        params: Vec<serde_json::Value>,
+    ) -> Vec<Action> {
+        decide(s, Input::PluginRequest(id, req(action, params)))
+    }
+
+    #[test]
+    fn message_request_emits_matrix_action() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        let a = request(&mut s, 1, "message", vec![json!("!r:hs"), json!("hi")]);
+        assert_eq!(a.len(), 2);
+        assert_eq!(
+            a[0],
+            Action::Matrix(MatrixAction::Message {
+                room: "!r:hs".into(),
+                body: "hi".into()
+            })
+        );
+        assert_eq!(response(&a[1]), json!({"did": "message", "success": true}));
+    }
+
+    #[test]
+    fn message_formatted_reply_react_emit_their_actions() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        let a = request(
+            &mut s,
+            1,
+            "message_formatted",
+            vec![json!("!r:hs"), json!("hi"), json!("<b>hi</b>")],
+        );
+        assert_eq!(
+            a[0],
+            Action::Matrix(MatrixAction::MessageFormatted {
+                room: "!r:hs".into(),
+                plain: "hi".into(),
+                html: "<b>hi</b>".into()
+            })
+        );
+        let a = request(
+            &mut s,
+            1,
+            "reply",
+            vec![json!("!r:hs"), json!("$e"), json!("pong")],
+        );
+        assert_eq!(
+            a[0],
+            Action::Matrix(MatrixAction::Reply {
+                room: "!r:hs".into(),
+                in_reply_to: "$e".into(),
+                body: "pong".into()
+            })
+        );
+        let a = request(
+            &mut s,
+            1,
+            "react",
+            vec![json!("!r:hs"), json!("$e"), json!("👍")],
+        );
+        assert_eq!(
+            a[0],
+            Action::Matrix(MatrixAction::React {
+                room: "!r:hs".into(),
+                target: "$e".into(),
+                emoji: "👍".into()
+            })
+        );
+        assert_eq!(response(&a[1]), json!({"did": "react", "success": true}));
+    }
+
+    #[test]
+    fn redact_reason_is_optional() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        let a = request(&mut s, 1, "redact", vec![json!("!r:hs"), json!("$e")]);
+        assert_eq!(
+            a[0],
+            Action::Matrix(MatrixAction::Redact {
+                room: "!r:hs".into(),
+                target: "$e".into(),
+                reason: None
+            })
+        );
+        let a = request(
+            &mut s,
+            1,
+            "redact",
+            vec![json!("!r:hs"), json!("$e"), json!("spam")],
+        );
+        assert_eq!(
+            a[0],
+            Action::Matrix(MatrixAction::Redact {
+                room: "!r:hs".into(),
+                target: "$e".into(),
+                reason: Some("spam".into())
+            })
+        );
+    }
+
+    #[test]
+    fn outbound_request_with_bad_params_fails_without_a_matrix_action() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        for (action, params) in [
+            ("message", vec![json!("!r:hs")]),
+            ("message", vec![json!("!r:hs"), json!(7)]),
+            ("message_formatted", vec![json!("!r:hs"), json!("hi")]),
+            ("reply", vec![json!("!r:hs"), json!("$e")]),
+            ("react", vec![]),
+            ("redact", vec![json!("!r:hs")]),
+            ("members", vec![]),
+        ] {
+            let a = request(&mut s, 1, action, params);
+            assert_eq!(a.len(), 1, "{action}");
+            let r = response(&a[0]);
+            assert_eq!(r["did"], json!(action));
+            assert_eq!(r["success"], json!(false));
+            // The request is known: the failure is about its parameters.
+            assert_ne!(r["error"], json!("unknown request"), "{action}");
+        }
+    }
+
+    #[test]
+    fn rooms_query_answers_from_state() {
+        let mut s = state_with_token("secret");
+        s.rooms.clear();
+        s.rooms.insert("!a:hs".into());
+        s.rooms.insert("!b:hs".into());
+        authed(&mut s, 1);
+        let a = request(&mut s, 1, "rooms", vec![]);
+        assert_eq!(a.len(), 1);
+        assert_eq!(
+            response(&a[0]),
+            json!({"did": "rooms", "success": true, "rooms": ["!a:hs", "!b:hs"]})
+        );
+    }
+
+    #[test]
+    fn is_admin_query_answers_from_state() {
+        let mut s = state_with_token("secret");
+        s.admins.insert("@boss:hs".into());
+        authed(&mut s, 1);
+        let a = request(&mut s, 1, "is_admin", vec![json!("@boss:hs")]);
+        assert_eq!(a.len(), 1);
+        assert_eq!(
+            response(&a[0]),
+            json!({"did": "is_admin", "success": true, "is_admin": true})
+        );
+        let a = request(&mut s, 1, "is_admin", vec![json!("@nobody:hs")]);
+        assert_eq!(response(&a[0])["is_admin"], json!(false));
+        let a = request(&mut s, 1, "is_admin", vec![]);
+        assert_eq!(response(&a[0])["success"], json!(false));
+    }
+
+    #[test]
+    fn members_emits_a_query_for_the_runtime() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        let a = request(&mut s, 1, "members", vec![json!("!r:hs")]);
+        assert_eq!(
+            a,
+            vec![Action::MembersQuery {
+                conn: 1,
+                did: "members".into(),
+                room: "!r:hs".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn config_answers_from_state_or_fails() {
+        let mut s = state_with_token("secret");
+        s.config.insert("nick".into(), "hera".into());
+        authed(&mut s, 1);
+        let a = request(&mut s, 1, "config", vec![json!("nick")]);
+        assert_eq!(
+            response(&a[0]),
+            json!({"did": "config", "success": true, "value": "hera"})
+        );
+        let a = request(&mut s, 1, "config", vec![json!("absent")]);
+        assert_eq!(response(&a[0])["success"], json!(false));
+        let a = request(&mut s, 1, "config", vec![]);
+        assert_eq!(response(&a[0])["success"], json!(false));
+    }
+
+    #[test]
+    fn property_set_is_namespaced_to_plugin_id() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1); // plugin_id = "ping"
+        let a = request(
+            &mut s,
+            1,
+            "property",
+            vec![json!("set"), json!("count"), json!("3")],
+        );
+        assert_eq!(
+            a,
+            vec![Action::Property {
+                conn: 1,
+                did: "property".into(),
+                op: PropertyOp::Set {
+                    key: "ping.count".into(),
+                    value: "3".into()
+                }
+            }]
+        );
+    }
+
+    #[test]
+    fn property_set_stores_a_non_string_value_as_json_text() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        let a = request(
+            &mut s,
+            1,
+            "property",
+            vec![json!("set"), json!("n"), json!({"a": 1})],
+        );
+        assert_eq!(
+            a,
+            vec![Action::Property {
+                conn: 1,
+                did: "property".into(),
+                op: PropertyOp::Set {
+                    key: "ping.n".into(),
+                    value: r#"{"a":1}"#.into()
+                }
+            }]
+        );
+    }
+
+    #[test]
+    fn property_get_delete_keys_are_namespaced() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        let op = |a: Vec<Action>| match a.into_iter().next() {
+            Some(Action::Property { conn: 1, op, .. }) => Some(op),
+            _ => None,
+        };
+        let a = request(&mut s, 1, "property", vec![json!("get"), json!("count")]);
+        assert_eq!(
+            op(a),
+            Some(PropertyOp::Get {
+                key: "ping.count".into()
+            })
+        );
+        let a = request(&mut s, 1, "property", vec![json!("delete"), json!("count")]);
+        assert_eq!(
+            op(a),
+            Some(PropertyOp::Delete {
+                key: "ping.count".into()
+            })
+        );
+        let a = request(&mut s, 1, "property", vec![json!("keys"), json!("co")]);
+        assert_eq!(
+            op(a),
+            Some(PropertyOp::Keys {
+                prefix: "ping.co".into()
+            })
+        );
+        // No prefix lists all keys of this plugin, and only of this plugin.
+        let a = request(&mut s, 1, "property", vec![json!("keys")]);
+        assert_eq!(
+            op(a),
+            Some(PropertyOp::Keys {
+                prefix: "ping.".into()
+            })
+        );
+    }
+
+    #[test]
+    fn property_key_cannot_escape_the_namespace() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        // A key that names another plugin still lands under this plugin's prefix.
+        for key in ["other.secret", ".other.secret", "../other", ""] {
+            for verb in ["get", "set", "delete", "keys"] {
+                let a = request(
+                    &mut s,
+                    1,
+                    "property",
+                    vec![json!(verb), json!(key), json!("v")],
+                );
+                for action in &a {
+                    if let Action::Property { op, .. } = action {
+                        let k = match op {
+                            PropertyOp::Get { key }
+                            | PropertyOp::Set { key, .. }
+                            | PropertyOp::Delete { key } => key,
+                            PropertyOp::Keys { prefix } => prefix,
+                        };
+                        assert!(k.starts_with("ping."), "{verb} {key:?} gave {k:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn property_with_bad_op_or_empty_key_fails() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        for params in [
+            vec![],
+            vec![json!("frobnicate"), json!("k")],
+            vec![json!("get")],
+            vec![json!("get"), json!("")],
+            vec![json!("set"), json!("k")],
+            vec![json!("set"), json!(""), json!("v")],
+            vec![json!("delete"), json!(3)],
+        ] {
+            let a = request(&mut s, 1, "property", params.clone());
+            assert_eq!(a.len(), 1, "{params:?}");
+            let r = response(&a[0]);
+            assert_eq!(r["did"], json!("property"), "{params:?}");
+            assert_eq!(r["success"], json!(false), "{params:?}");
+            assert_ne!(r["error"], json!("unknown request"), "{params:?}");
+        }
+    }
+
+    #[test]
+    fn hello_rejects_a_plugin_id_with_a_dot() {
+        // "a" with key "b.x" and "a.b" with key "x" would share the key "a.b.x".
+        let mut s = state_with_token("secret");
+        decide(&mut s, Input::PluginConnected(1));
+        let a = request(
+            &mut s,
+            1,
+            "hello",
+            vec![json!("secret"), json!("a.b"), json!("0.1")],
+        );
+        assert_eq!(a, vec![Action::CloseConnection(1)]);
+        assert!(!s.connections.contains_key(&1));
+    }
+
+    // ---- Protocol hardening (docs/designs/protocol-hardening.md): connections ----
+
+    fn hello(s: &mut RouterState, id: u64, token: &str, plugin: &str) -> Vec<Action> {
+        request(
+            s,
+            id,
+            "hello",
+            vec![json!(token), json!(plugin), json!("0.1")],
+        )
+    }
+
+    fn is_authed(s: &RouterState, id: u64) -> bool {
+        s.connections.get(&id).map(|c| c.authed).unwrap_or(false)
+    }
+
+    #[test]
+    fn a_second_connection_with_the_same_plugin_id_is_refused() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        decide(&mut s, Input::PluginConnected(2));
+        let a = hello(&mut s, 2, "secret", "ping");
+        assert_eq!(a, vec![Action::CloseConnection(2)]);
+        assert!(!s.connections.contains_key(&2));
+        // The first connection is as it was.
+        assert!(is_authed(&s, 1));
+        assert_eq!(s.connections[&1].plugin_id.as_deref(), Some("ping"));
+    }
+
+    #[test]
+    fn a_plugin_id_is_free_again_when_its_connection_ends() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        decide(&mut s, Input::PluginDisconnected(1));
+        decide(&mut s, Input::PluginConnected(2));
+        let a = hello(&mut s, 2, "secret", "ping");
+        assert!(matches!(a.as_slice(), [Action::ToPlugin(2, _)]));
+        assert!(is_authed(&s, 2));
+    }
+
+    #[test]
+    fn a_plugin_with_another_id_stays_connected() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        decide(&mut s, Input::PluginConnected(2));
+        let a = hello(&mut s, 2, "secret", "pong");
+        assert!(matches!(a.as_slice(), [Action::ToPlugin(2, _)]));
+        assert!(is_authed(&s, 1) && is_authed(&s, 2));
+    }
+
+    #[test]
+    fn a_connection_is_forgotten_when_the_router_closes_it() {
+        let mut s = state_with_token("secret");
+        decide(&mut s, Input::PluginConnected(1));
+        assert_eq!(
+            hello(&mut s, 1, "WRONG", "ping"),
+            vec![Action::CloseConnection(1)]
+        );
+        assert!(!s.connections.contains_key(&1));
+        decide(&mut s, Input::PluginConnected(2));
+        assert_eq!(
+            request(&mut s, 2, "rooms", vec![]),
+            vec![Action::CloseConnection(2)]
+        );
+        assert!(!s.connections.contains_key(&2));
+    }
+
+    #[test]
+    fn a_request_after_the_close_gives_no_action() {
+        let mut s = state_with_token("secret");
+        decide(&mut s, Input::PluginConnected(1));
+        hello(&mut s, 1, "WRONG", "ping");
+        assert!(hello(&mut s, 1, "secret", "ping").is_empty());
+        assert!(s.connections.is_empty());
+    }
+
+    #[test]
+    fn a_hello_after_the_close_does_not_replace_a_plugin() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        decide(&mut s, Input::PluginConnected(2));
+        hello(&mut s, 2, "WRONG", "ping");
+        assert!(hello(&mut s, 2, "secret", "ping").is_empty());
+        assert!(is_authed(&s, 1));
+        assert!(!s.connections.contains_key(&2));
+    }
+
+    #[test]
+    fn a_request_of_an_unknown_connection_gives_no_action() {
+        let mut s = state_with_token("secret");
+        assert!(request(&mut s, 9, "rooms", vec![]).is_empty());
+        assert!(hello(&mut s, 9, "secret", "ping").is_empty());
+        assert!(s.connections.is_empty());
+    }
+
+    #[test]
+    fn a_second_hello_is_refused_and_the_connection_stays() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        let a = hello(&mut s, 1, "secret", "other");
+        assert_eq!(a.len(), 1);
+        assert_eq!(
+            response(&a[0]),
+            json!({"did": "hello", "success": false, "error": "already authenticated"})
+        );
+        assert!(is_authed(&s, 1));
+        assert_eq!(s.connections[&1].plugin_id.as_deref(), Some("ping"));
+    }
+
+    // ---- Protocol hardening: the list of rooms ----
+
+    fn reaction(room: &str) -> Input {
+        Input::Matrix(MatrixInput::Reaction {
+            room: room.into(),
+            sender: "@u:hs".into(),
+            target_event_id: "$e".into(),
+            emoji: "👍".into(),
+        })
+    }
+
+    fn redaction(room: &str) -> Input {
+        Input::Matrix(MatrixInput::Redaction {
+            room: room.into(),
+            sender: "@u:hs".into(),
+            redacted_event_id: "$e".into(),
+        })
+    }
+
+    /// A state with one plugin that gets each event type and has the command `ping`.
+    fn listening() -> RouterState {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        request(
+            &mut s,
+            1,
+            "subscribe",
+            vec![json!("MESSAGE"), json!("REACTION"), json!("REDACTION")],
+        );
+        request(&mut s, 1, "command", vec![json!("ping")]);
+        s
+    }
+
+    #[test]
+    fn events_of_a_room_outside_the_list_give_no_action() {
+        let mut s = listening();
+        assert!(decide(&mut s, msg("!other:hs", "@u:hs", "!ping")).is_empty());
+        assert!(decide(&mut s, reaction("!other:hs")).is_empty());
+        assert!(decide(&mut s, redaction("!other:hs")).is_empty());
+    }
+
+    #[test]
+    fn events_of_a_room_in_the_list_give_their_actions() {
+        let mut s = listening();
+        // The MESSAGE event and the COMMAND event.
+        assert_eq!(decide(&mut s, msg("!r:hs", "@u:hs", "!ping")).len(), 2);
+        assert_eq!(decide(&mut s, reaction("!r:hs")).len(), 1);
+        assert_eq!(decide(&mut s, redaction("!r:hs")).len(), 1);
+    }
+
+    fn room_requests(room: &str) -> Vec<(&'static str, Vec<serde_json::Value>)> {
+        vec![
+            ("message", vec![json!(room), json!("hi")]),
+            (
+                "message_formatted",
+                vec![json!(room), json!("hi"), json!("<b>hi</b>")],
+            ),
+            ("reply", vec![json!(room), json!("$e"), json!("hi")]),
+            ("react", vec![json!(room), json!("$e"), json!("👍")]),
+            ("redact", vec![json!(room), json!("$e")]),
+            ("members", vec![json!(room)]),
+        ]
+    }
+
+    #[test]
+    fn requests_for_a_room_outside_the_list_are_refused() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        for (action, params) in room_requests("!other:hs") {
+            let a = request(&mut s, 1, action, params);
+            assert_eq!(a.len(), 1, "{action}");
+            assert_eq!(
+                response(&a[0]),
+                json!({"did": action, "success": false, "error": "room not allowed"}),
+                "{action}"
+            );
+        }
+    }
+
+    #[test]
+    fn requests_for_a_room_in_the_list_give_their_actions() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        for (action, params) in room_requests("!r:hs") {
+            let a = request(&mut s, 1, action, params);
+            assert!(
+                matches!(
+                    a.first(),
+                    Some(Action::Matrix(_) | Action::MembersQuery { .. })
+                ),
+                "{action}"
+            );
+        }
+    }
+
+    #[test]
+    fn wrong_parameters_keep_their_error_when_no_room_is_allowed() {
+        let mut s = state_with_token("secret");
+        s.rooms.clear();
+        authed(&mut s, 1);
+        let a = request(&mut s, 1, "message", vec![]);
+        assert_eq!(a.len(), 1);
+        assert_eq!(
+            response(&a[0]),
+            json!({"did": "message", "success": false, "error": "expected [room, body]"})
+        );
+    }
+
+    // ---- Protocol hardening: the command prefix ----
+
+    #[test]
+    fn an_empty_command_prefix_turns_commands_off() {
+        let mut s = listening();
+        s.command_prefix = String::new();
+        let a = decide(&mut s, msg("!r:hs", "@u:hs", "ping"));
+        // The MESSAGE event only: no COMMAND event.
+        assert_eq!(a.len(), 1);
+    }
+
+    // ---- Protocol hardening: a response or an event that is larger than a frame ----
+
+    /// The bytes of the response to an unknown request, without its name:
+    /// `{"did":"` and `","success":false,"error":"unknown request"}`.
+    const UNKNOWN_REQUEST_OVERHEAD: usize = 52;
+
+    #[test]
+    fn the_largest_response_that_fits_is_sent() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        let name = "a".repeat(hera_proto::frame::MAX_FRAME - UNKNOWN_REQUEST_OVERHEAD);
+        let a = request(&mut s, 1, &name, vec![]);
+        assert_eq!(a.len(), 1);
+        assert_eq!(response(&a[0])["error"], json!("unknown request"));
+    }
+
+    #[test]
+    fn a_response_that_is_too_large_becomes_a_short_failure_response() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        // One byte more than fits. Byte 64 of the name is inside a character of two bytes, so a
+        // cut at a byte index would not be a cut between characters.
+        let tail = (hera_proto::frame::MAX_FRAME - UNKNOWN_REQUEST_OVERHEAD + 1 - 63) / 2;
+        let name = format!("{}{}", "a".repeat(63), "é".repeat(tail));
+        assert_eq!(
+            name.len(),
+            hera_proto::frame::MAX_FRAME - UNKNOWN_REQUEST_OVERHEAD + 1
+        );
+        let a = request(&mut s, 1, &name, vec![]);
+        assert_eq!(a.len(), 1);
+        assert_eq!(
+            response(&a[0]),
+            json!({
+                "did": format!("{}é", "a".repeat(63)),
+                "success": false,
+                "error": "response too large"
+            })
+        );
+        assert!(is_authed(&s, 1));
+    }
+
+    #[test]
+    fn an_event_that_is_too_large_is_dropped_and_the_connection_stays() {
+        let mut s = listening();
+        let body = "a".repeat(hera_proto::frame::MAX_FRAME);
+        let a = decide(&mut s, msg("!r:hs", "@u:hs", &body));
+        assert!(a.is_empty());
+        assert!(is_authed(&s, 1));
     }
 }

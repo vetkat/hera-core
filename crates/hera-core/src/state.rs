@@ -34,8 +34,13 @@ pub struct RouterState {
     pub command_prefix: String,
     /// Matrix ids with admin privileges.
     pub admins: BTreeSet<String>,
-    /// Rooms the bot operates in.
+    /// The room ids of the rooms that the bot works in. It is an allow-list: the router gives no
+    /// action for an event of another room, and refuses a request for one. An empty set allows
+    /// no room.
     pub rooms: BTreeSet<String>,
+    /// Values a plugin may read with the `config` request. Every authenticated plugin can read
+    /// every entry, so the host must put no secret here.
+    pub config: BTreeMap<String, String>,
     /// Active plugin connections, keyed by id.
     pub connections: BTreeMap<ConnId, Connection>,
 }
