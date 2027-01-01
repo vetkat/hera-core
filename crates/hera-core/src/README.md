@@ -131,6 +131,11 @@ and `DISCONNECT`.
 
 ## Invariants
 
+How each rule is checked, by a Kani proof, by the test over every reachable state of the router
+or by a unit test, is in [`docs/verification.md`](../../../docs/verification.md). When you change
+a rule here, keep its proof or its test, and add a new kind of `Input` to the list of inputs of
+`the_safety_rules_hold_in_every_reachable_state`.
+
 - Before a correct `hello`, every other request closes the connection (`decide_request`).
 - When `decide` returns `CloseConnection` for a connection, that connection is no longer in the
   state. A request for a connection that is not in the state gives no action. So nothing that a

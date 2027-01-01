@@ -12,7 +12,8 @@ Hera Matrix bot — core.
 **Project:** [ROADMAP.md](ROADMAP.md) lists the planned work, [CHANGELOG.md](CHANGELOG.md) the
 finished work, and [docs/versioning.md](docs/versioning.md) the version rules.
 
-The `verify` badge is the **Kani formal-verification** gate on the `hera-proto` framing codec; each
+The `verify` badge is the **Kani formal-verification** gate on the `hera-proto` framing codec and the
+safety rules of `hera-core`; each
 run renders a per-proof report on its Actions page. See [`docs/verification.md`](docs/verification.md).
 
 ## System Overview
@@ -61,4 +62,4 @@ effects.
 
 - Run: `cargo test --all --all-features`
 - Run: `cargo clippy --all-targets --all-features -- -D warnings`
-- Run: `cargo kani -p hera-proto`
+- Run: `cargo kani -p hera-proto -p hera-core`

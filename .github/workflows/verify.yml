@@ -1,5 +1,6 @@
 name: verify
-# Formal verification (Kani) over hera-proto's framing codec. Runs on EVERY PR/push
+# Formal verification (Kani) over the codec of hera-proto and the core functions of hera-core
+# (docs/designs/proofs.md). Runs on EVERY PR/push
 # (required check). Proofs run inside a
 # prebuilt Kani image (ghcr.io/vetkat/hera-core/kani-ci), so there is no per-run Kani install. The
 # `ensure-image` job builds+pushes the pinned tag only when it is missing (i.e. on a
@@ -80,7 +81,7 @@ jobs:
           mv rust-toolchain.toml rust-toolchain.toml.bak || true
 
           set +e
-          cargo kani -p hera-proto 2>&1 | tee /tmp/kani.out
+          cargo kani -p hera-proto -p hera-core 2>&1 | tee /tmp/kani.out
           rc=${PIPESTATUS[0]}
 
           # Build the report.
@@ -89,7 +90,7 @@ jobs:
 
           # Render it on the run's summary page.
           {
-            echo "## 🔍 Kani formal verification — \`hera-proto\` framing codec"
+            echo "## 🔍 Kani formal verification — \`hera-proto\` and \`hera-core\`"
             echo ""
             echo "**Result: $head**"
             echo ""
@@ -108,7 +109,7 @@ jobs:
                 echo '<!-- kani-report -->'
                 echo '## 🔍 Kani formal verification'
                 echo ''
-                echo "**$head** — \`hera-proto\` framing codec"
+                echo "**$head** — \`hera-proto\` and \`hera-core\`"
                 echo ''
                 echo '```'
                 echo "$report"

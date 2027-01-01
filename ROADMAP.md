@@ -25,7 +25,8 @@ when the `ping` plugin answers `!ping` with `pong` in a real Matrix room.
 - [ ] T12: the configuration, the runtime loop and `main` ([#5](https://github.com/vetkat/hera-core/issues/5))
 - [ ] T13: `hera-rs`, the Rust plugin SDK ([#6](https://github.com/vetkat/hera-core/issues/6))
 - [ ] T14: `hera-plugin-ping` and the test of the full loop ([#8](https://github.com/vetkat/hera-core/issues/8))
-- [ ] T15: machine-checked proofs of property namespacing and admin gating ([#9](https://github.com/vetkat/hera-core/issues/9))
+- [x] T15: machine-checked proofs of property namespacing, admin gating, the first-frame rule
+  and two rules of the transport, with a test over every reachable state of the router
 - [ ] T16: the deploy manifests and the E2EE first-run runbook ([#10](https://github.com/vetkat/hera-core/issues/10))
 
 Open questions for this release:
