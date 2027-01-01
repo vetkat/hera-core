@@ -139,4 +139,26 @@ check "a crate with its own version is a problem" \
 name = "a"
 version = "0.1.0"')"
 
+# --- notes
+check "notes prints the body of the section" \
+  "### Added
+
+- A new request." \
+  "$(notes "$unreleased_log" Unreleased)"
+check "notes succeeds for a section with a body" \
+  "0" "$(notes "$unreleased_log" Unreleased >/dev/null 2>&1; echo $?)"
+check "notes fails for a section that does not exist" \
+  "1" "$(notes "$unreleased_log" 9.9.9 >/dev/null 2>&1; echo $?)"
+check "notes says which section is missing, on stderr" \
+  "version check: CHANGELOG.md has no notes for 9.9.9" \
+  "$(notes "$unreleased_log" 9.9.9 2>&1 >/dev/null)"
+check "notes fails for a section with no body" \
+  "1" "$(notes "## [Unreleased]
+
+## [0.3.1] - 2026-12-02
+
+## [0.3.0] - 2026-12-01
+
+- A fix." 0.3.1 >/dev/null 2>&1; echo $?)"
+
 exit "$failed"
