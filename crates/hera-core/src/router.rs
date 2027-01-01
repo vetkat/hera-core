@@ -1484,6 +1484,16 @@ mod tests {
                 }
             }
         }
+        // Only a `hello` with the right token authenticates a connection.
+        for (id, conn) in &after.connections {
+            if conn.authed && !is_authed(before, *id) {
+                let right = matches!(input, Input::PluginRequest(from, request)
+                    if from == id
+                        && request.action == "hello"
+                        && request.params.first() == Some(&json!("secret")));
+                assert!(right, "{context}");
+            }
+        }
         // The command is `admin_only`: it reaches no plugin when the sender is not an admin.
         if let Input::Matrix(MatrixInput::Message { sender, .. }) = input {
             if sender != "@boss:hs" {
