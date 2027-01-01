@@ -1,4 +1,5 @@
-//! The connections of the router, and the two steps on them that have a Verus proof.
+//! The connections of the router, and the two steps on them that have a Verus proof: `forget`
+//! and `claim`. The design is `docs/designs/verus-connections.md` in the repository.
 #![deny(missing_docs)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,7 +54,7 @@ pub open spec fn in_use(m: Map<ConnId, Connection>, me: ConnId, want: Seq<char>)
 }
 
 /// Tells if another connection than `me` has the plugin id `want`.
-pub fn plugin_id_in_use(connections: &BTreeMap<ConnId, Connection>, me: ConnId, want: &String) -> (used: bool)
+fn plugin_id_in_use(connections: &BTreeMap<ConnId, Connection>, me: ConnId, want: &String) -> (used: bool)
     requires
         btree_map_inv(connections),
     ensures
@@ -94,16 +95,21 @@ pub fn plugin_id_in_use(connections: &BTreeMap<ConnId, Connection>, me: ConnId, 
     used
 }
 
-/// Removes each connection in `closed`. No other connection changes.
+/// Removes each connection in `closed`, and only those.
+///
+/// A connection that is not in `closed` stays and does not change. The plugin ids stay apart.
 pub fn forget(connections: &mut BTreeMap<ConnId, Connection>, closed: &[ConnId])
     requires
         btree_map_inv(old(connections)),
     ensures
         btree_map_inv(final(connections)),
-        forall|i: int| 0 <= i < closed@.len()
-            ==> !final(connections)@.contains_key(#[trigger] closed@[i]),
-        forall|k: ConnId| #[trigger] final(connections)@.contains_key(k)
-            ==> old(connections)@.contains_key(k) && final(connections)@[k] == old(connections)@[k],
+        forall|i: int|
+            0 <= i < closed@.len() ==> !final(connections)@.contains_key(#[trigger] closed@[i]),
+        forall|k: ConnId| #[trigger]
+            final(connections)@.contains_key(k) ==> old(connections)@.contains_key(k) && final(connections)@[k] == old(connections)@[k],
+        forall|k: ConnId| #[trigger]
+            old(connections)@.contains_key(k) && !closed@.contains(k) ==> final(connections)@.contains_key(k),
+        ids_apart(old(connections)@) ==> ids_apart(final(connections)@),
 {
     let ghost start = connections@;
     let mut i: usize = 0;
@@ -112,8 +118,11 @@ pub fn forget(connections: &mut BTreeMap<ConnId, Connection>, closed: &[ConnId])
             btree_map_inv(connections),
             i <= closed@.len(),
             forall|j: int| 0 <= j < i ==> !connections@.contains_key(#[trigger] closed@[j]),
-            forall|k: ConnId| #[trigger] connections@.contains_key(k)
-                ==> start.contains_key(k) && connections@[k] == start[k],
+            forall|k: ConnId| #[trigger]
+                connections@.contains_key(k) ==> start.contains_key(k) && connections@[k]
+                    == start[k],
+            forall|k: ConnId| #[trigger]
+                start.contains_key(k) && !closed@.contains(k) ==> connections@.contains_key(k),
         decreases closed@.len() - i,
     {
         connections.remove(&closed[i]);
@@ -121,9 +130,11 @@ pub fn forget(connections: &mut BTreeMap<ConnId, Connection>, closed: &[ConnId])
     }
 }
 
-/// The step of `hello`: the connection `me` becomes authenticated with the plugin id `want`,
-/// unless another connection has that id or `me` is not a connection. The ids stay apart, and
-/// no other connection changes.
+/// The step of `hello`: the connection `me` becomes authenticated with the plugin id `want`.
+///
+/// The step is refused, and nothing changes, when `me` is not a connection, when `me` has
+/// a plugin id, or when another connection has the id `want`. The plugin ids stay apart. No
+/// other connection changes, and `me` keeps its subscriptions and commands.
 pub fn claim(connections: &mut BTreeMap<ConnId, Connection>, me: ConnId, want: String) -> (ok: bool)
     requires
         btree_map_inv(old(connections)),
@@ -131,18 +142,25 @@ pub fn claim(connections: &mut BTreeMap<ConnId, Connection>, me: ConnId, want: S
     ensures
         btree_map_inv(final(connections)),
         ids_apart(final(connections)@),
-        ok == (old(connections)@.contains_key(me) && !in_use(old(connections)@, me, want@)),
-        ok ==> has_id(final(connections)@[me], want@) && final(connections)@[me].authed,
+        ok == (old(connections)@.contains_key(me) && old(connections)@[me].plugin_id is None
+            && !in_use(old(connections)@, me, want@)),
+        ok ==> final(connections)@.contains_key(me) && has_id(final(connections)@[me], want@)
+            && final(connections)@[me].authed
+            && final(connections)@[me].subscriptions == old(connections)@[me].subscriptions
+            && final(connections)@[me].commands == old(connections)@[me].commands,
         !ok ==> final(connections)@ == old(connections)@,
-        forall|k: ConnId| k != me ==> (#[trigger] final(connections)@.contains_key(k)
-            == old(connections)@.contains_key(k)) && (old(connections)@.contains_key(k)
-            ==> final(connections)@[k] == old(connections)@[k]),
+        forall|k: ConnId|
+            k != me ==> (#[trigger] final(connections)@.contains_key(k) == old(connections)@.contains_key(k)) && (old(connections)@.contains_key(k) ==> final(connections)@[k]
+                == old(connections)@[k]),
 {
     if plugin_id_in_use(connections, me, &want) {
         return false;
     }
     match connections.get_mut(&me) {
         Some(conn) => {
+            if conn.plugin_id.is_some() {
+                return false;
+            }
             conn.authed = true;
             conn.plugin_id = Some(want);
             true

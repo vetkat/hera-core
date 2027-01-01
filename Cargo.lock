@@ -1101,6 +1101,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "hera-conn",
  "hera-proto",
  "matrix-sdk",
  "rusqlite",
