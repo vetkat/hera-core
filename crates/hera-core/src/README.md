@@ -191,6 +191,6 @@ Known limits. The code does not check these:
 ## Verification
 
 - Run: `cargo test -p hera-core`
-- The tests of a connection in `socket.rs` use in-memory streams and the paused clock of tokio.
-  One test, `listener_accepts_a_plugin`, binds `127.0.0.1:0`: it is the one test on the loopback
-  interface and the real clock, because issue #3 asks for it and nothing else runs `run`.
+- The tests in `socket.rs` use in-memory streams and the paused clock of tokio. No test opens a
+  real socket. The accept loop is tested through `accept_loop`, which takes any source of
+  connections. `run` only joins a `TcpListener` to that loop, and no test calls `run`.
