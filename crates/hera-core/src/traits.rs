@@ -1,3 +1,4 @@
+use crate::state::ConnId;
 use async_trait::async_trait;
 
 /// The key-value store that keeps the state of plugins.
@@ -21,4 +22,25 @@ pub trait PropertyStore: Send + Sync {
     /// keys, with the prefix still in front. They are sorted in ascending byte order. An empty
     /// prefix returns all keys.
     async fn keys(&self, prefix: &str) -> anyhow::Result<Vec<String>>;
+}
+
+/// The connections to plugins, as the runtime sees them.
+///
+/// Both methods return at once and return no error. The runtime never waits for a plugin.
+pub trait PluginSocket: Send + Sync {
+    /// Puts `frame` in the queue of connection `conn`. The frame is written after the frames
+    /// that were given before it.
+    ///
+    /// If the connection does not exist, nothing happens: the connection has ended or is closing.
+    /// If the queue is full, the frame is dropped and the connection is closed, as with
+    /// [`PluginSocket::close`].
+    fn send(&self, conn: ConnId, frame: Vec<u8>);
+
+    /// Closes connection `conn`. Frames that are still in its queue are dropped, and bytes that
+    /// arrive after the close give no request. The runtime gets
+    /// [`Input::PluginDisconnected`](crate::input::Input::PluginDisconnected) when the connection
+    /// has ended.
+    ///
+    /// A `close` of a connection that does not exist does nothing.
+    fn close(&self, conn: ConnId);
 }

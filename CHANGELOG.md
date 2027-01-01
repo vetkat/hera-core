@@ -29,6 +29,11 @@ An entry describes a change that a plugin author or an operator of the bot can s
 - `hera-core`: the property store, with a SQLite implementation and an in-memory one for tests.
   Plugin requests do not reach it yet. Listing keys by prefix compares byte for byte: `_`, `%` and
   letter case have no special meaning.
+- `hera-core`: the plugin socket server. It accepts TCP connections and reads frames; nothing
+  starts it yet. A connection ends when the peer sends bytes that are not a frame with a request,
+  when more than 32 bytes come before the `{` of a frame, when the plugin does not take a frame
+  within 10 seconds, or when 256 frames wait for the plugin. A close by the core drops the frames
+  that still wait.
 
 ### Changed
 
