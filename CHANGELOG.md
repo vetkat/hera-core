@@ -44,6 +44,9 @@ An entry describes a change that a plugin author or an operator of the bot can s
 
 ### Changed
 
+- The plugin socket turns on TCP keepalive for each plugin connection. When the machine or the
+  network of a plugin fails, the core ends the connection after about one minute, and the
+  plugin id is free again. A plugin needs to do nothing for this.
 - The plugin socket has limits for a peer that has not made a request
   ([design](docs/designs/protocol-hardening.md)). A plugin must send its `hello` within
   10 seconds after it connects, and the `hello` frame can have a payload of at most 4096 bytes.

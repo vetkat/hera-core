@@ -53,5 +53,6 @@ These are out of scope for 0.1.0, as the plan says.
 - A tool that changes the store passphrase of the Matrix transport while the bot is stopped. It
   opens the store key with the old passphrase and wraps it with the new one, in each database
   file of the store. Until then, a new passphrase needs a new store and a new device.
-- A time limit for a plugin connection that is silent, with a ping of the protocol. It frees the
-  plugin id of a plugin whose machine or network failed.
+- A time limit for a plugin connection that is silent, with a ping of the protocol. TCP
+  keepalive already frees the plugin id of a plugin whose machine or network failed; a ping
+  would also catch a plugin that is alive and does nothing.

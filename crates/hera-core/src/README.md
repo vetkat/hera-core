@@ -225,8 +225,11 @@ Known limits. The code does not check these:
 
 - A plugin cannot connect again while the core still holds its old connection. When a plugin
   process ends, the core sees the end of the connection at once. When the machine or the
-  network of the plugin fails, the core can hold the dead connection for a long time: nothing
-  ends a connection that said `hello` and is silent. The plugin is locked out for that time.
+  network of the plugin fails, TCP keepalive ends the dead connection: the system probes a
+  connection after 30 seconds without traffic, and ends it after 3 probes, 10 seconds apart,
+  without an answer. So the plugin is locked out for about one minute. Keepalive does not see
+  a plugin process that is alive and does nothing, and it does not see a dead plugin behind a
+  proxy that answers the probes.
 - A `hello` that is refused because its plugin id is in use gets no response, as each refused
   `hello`: the connection closes. The router cannot log; the runtime must report it.
 - An entry of `RouterState::rooms` that is not a room id, such as an alias, matches no room, and
@@ -238,7 +241,8 @@ Known limits. The code does not check these:
 - The small size limit ends when the first request is read, not when the router accepts it. A
   peer without the token can send a small request and a frame of 1 MiB behind it, before the
   close of the router arrives.
-- A connection that said `hello` can be silent for ever. Nothing ends it.
+- A connection that said `hello` can be silent for ever, while its machine answers the
+  keepalive probes. Nothing in the protocol ends it.
 - A connection that waits to give `PluginConnected` to a full channel holds its place with no
   time limit.
 - A message that the bot can decrypt only later gives no input, and neither does one that it
@@ -262,7 +266,9 @@ Known limits. The code does not check these:
 - A connection ends at once after a close, except that a write in progress can take 10 seconds
   and that the task can wait for the runtime to take requests. The last frames before a close can
   be lost.
-- `SocketServer::run`, which joins the TCP listener to the accept loop, has no test. The loop has.
+- `SocketServer::run`, which joins the TCP listener to the accept loop and turns on keepalive,
+  has no test: the tests use no real socket. The loop has tests. The keepalive settings were
+  read back from a real socket by hand on 2027-01-01.
 
 ## Side Effects
 
@@ -274,6 +280,7 @@ Known limits. The code does not check these:
   authentication, their subscriptions and their commands.
 - Writes to plugin sockets, Matrix sends, property-store operations, member lookups and
   connection closes are returned as `Action` values. The caller performs them.
+- `SocketServer::run` turns on TCP keepalive for each connection that it accepts.
 - `SocketServer::run` accepts TCP connections on the listener that the caller gives it, and starts
   one tokio task for each. A task reads and writes its connection and sends `Input` values into
   the inbound channel. When that channel is full, the task waits and reads no more.
