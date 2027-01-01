@@ -71,13 +71,12 @@ Each issue lists its points. In short:
 
 ## Critical User Journeys (CUJs)
 
-### CUJ 1: A plugin restarts while its old connection is still open
+### CUJ 1: A second process with the plugin id of a connected plugin
 
-* **Given**: the plugin `ping` is connected and authenticated. Its process dies, and the core
-  has not yet seen the end of the old connection.
-* **When**: the new process connects and sends a correct `hello` with the id `ping`.
-* **Then**: the new connection is authenticated. The router asks the socket to close the old
-  one, and forgets it.
+* **Given**: the plugin `ping` is connected and authenticated.
+* **When**: another process connects and sends a correct `hello` with the id `ping`.
+* **Then**: the router asks the socket to close the new connection. The first connection stays
+  as it is. When the first connection has ended, a new `hello` with `ping` is accepted.
 * **Covered by**: router case 1.
 
 ### CUJ 2: A peer without the token
@@ -175,12 +174,12 @@ field of the response. Accepted: only the core calls it.
 
 ### The router (#24 and #32)
 
-**R1. One connection for each plugin id; the new one wins.** When a correct `hello` names a
-plugin id that another connection has, the router returns `CloseConnection` for the older
-connection, removes it from the state, and accepts the new one. The other choice, to refuse the
-new one, would lock a plugin out after a crash until the core sees the end of the old
-connection, and the socket has no time limit for a silent connection that is authenticated.
-Both connections have the same plugin id, so the property keys of no other plugin are in reach.
+**R1. One connection for each plugin id; the first one stays.** When a correct `hello` names a
+plugin id that another connection has, the router returns `CloseConnection` for the new
+connection, and the first one stays as it is. The maintainer chose this on 2027-01-01, in place
+of "the new one wins" of the first version of this design: a second process with the same id
+must not push a running plugin out. The cost is in the Risks. The id is free again when its
+connection is gone from the state.
 
 **R2. The router forgets a connection when it asks for its close (#32).** `decide` has one place
 for this: after it has the list of actions, it removes each connection that a `CloseConnection`
@@ -276,14 +275,14 @@ The pull requests add these notes to the plan, under the heading of each task:
 * **T12**: the list of rooms holds room ids. Refuse an entry that does not start with `!`. Log
   at `warn` at the start when the list is empty, or the command prefix is empty: the router
   cannot log. The tests of T12 and T14 put their room in the list. Refuse a token so long that
-  a `hello` does not fit in 4096 bytes. When `decide` returns `CloseConnection` for a connection
-  other than the one of the input, log the plugin id: that is a takeover (R1). Note (4) "From
+  a `hello` does not fit in 4096 bytes. Log each `hello` that ends in a close, with its plugin
+  id: the router refuses an id that is in use (R1) and cannot log. Note (4) "From
   T10" about #32 is decided by R2 and R3. For `members` and the property responses,
   `encode_response` now returns `EncodeError::Frame(Oversize)`; the runtime sends the failure
   response `response too large` and does not close.
-* **T13**: the SDK sends `hello` at once after it connects (S2, S3). It does not connect again
-  at once after the core closed it, or it waits longer each time: two processes with one plugin
-  id would else push each other out without end (R1).
+* **T13**: the SDK sends `hello` at once after it connects (S2, S3). After a close that
+  follows `hello` it waits before it connects again, longer each time: the plugin id can be in
+  use (R1).
 * **T15**: the rule of R1 joins the list of proofs.
 
 ## Alternatives Considered
@@ -295,13 +294,15 @@ The pull requests add these notes to the plan, under the heading of each task:
   tests.
 * **Reason for Rejection**: R2 is two lines in `decide`.
 
-### Alternative B: Refuse the new connection when a plugin id is in use
+### Alternative B: The new connection wins when a plugin id is in use
 
-* **Pros**: A second plugin with a wrong id cannot push the first one out.
-* **Cons**: After a crash, the plugin cannot come back until the core sees the old connection
-  end. That can take hours.
-* **Reason for Rejection**: Two plugins with one id are a fault of the configuration, which the
-  operator sees in the log of both. A plugin that cannot come back is a fault at run time.
+* **Pros**: After a crash of its machine, a plugin can come back at once; the core closes the
+  dead connection.
+* **Cons**: Two live processes with one id push each other out without end, and each loses its
+  subscriptions and commands each time. A rolling update runs two copies for a short time.
+* **Reason for Rejection**: The maintainer chose to refuse the second connection. This design
+  first had this alternative as its decision, and the router had it from pull request 36 until
+  the change.
 
 ### Alternative C: Keep `encode_frame` without a `Result`, and check in its callers
 
@@ -321,8 +322,10 @@ The pull requests add these notes to the plan, under the heading of each task:
 * **R4 changes what a running setup does.** A bot whose list of rooms is empty stops reacting.
   *Mitigation*: nothing runs yet; the runtime (T12) fills the list from the configuration. See
   Open Questions.
-* **R1 lets two plugins with one id push each other out without end.** *Mitigation*: the notes
-  for T12 (a log line with the plugin id) and T13 (no fast reconnect).
+* **R1 can lock a plugin out.** The core holds a dead connection until it sees its end. That is
+  at once when the plugin process ends, and can be long when its machine or network fails: no
+  time limit ends a silent connection that is authenticated. *Mitigation*: Future Improvements
+  has the time limit for a silent connection. Until then the operator restarts the core.
 * **C1 and C3 change the public API of `hera-proto`.** *Mitigation*: no plugin SDK exists yet
   (T13). `CHANGELOG.md` names the changes.
 * **S1 lets a peer without the token fill all 64 places.** Each place is free again after 10
@@ -366,9 +369,8 @@ Known limits list.
 **Router cases:**
 
 1. Connection 1 is authenticated as `ping`. A correct `hello` with `ping` on connection 2 gives
-   `CloseConnection(1)` and a success response to 2. The state has connection 2 only. A later
-   request on connection 1 gives no action, and `PluginDisconnected(1)` leaves connection 2 as
-   it is.
+   `CloseConnection(2)` only. The state has connection 1 only, as it was. After
+   `PluginDisconnected(1)`, a correct `hello` with `ping` on a new connection is accepted.
 2. A `hello` with a wrong token gives `CloseConnection`, and the connection is no longer in the
    state. The same for a first request that is not `hello`.
 3. After case 2, a correct `hello` for the same connection gives no action, and the state has no
@@ -468,7 +470,7 @@ not depend on `HELLO_TIMEOUT`, which has the same value as `WRITE_TIMEOUT`.
 * **Check of the tests**: once for each pull request, by hand, each change undone with a second
   edit before the next. Commit first.
   * Router: remove the step of R2 (case 2 must fail); accept a `hello` for an unknown connection
-    (case 3); accept a second connection with the same id and keep the first (case 1); remove
+    (case 3); accept a second connection with the same id (case 1); remove
     the room check from `decide_matrix` (case 5); remove it from the requests (case 6); read a
     command with an empty prefix (case 7).
   * Codec: remove the digit limit (case 3); remove the check of `{` from `encode_frame`

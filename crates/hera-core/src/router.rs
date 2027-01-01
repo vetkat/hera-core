@@ -85,20 +85,20 @@ fn decide_hello(state: &mut RouterState, id: u64, req: Request) -> Vec<Action> {
     {
         return vec![Action::CloseConnection(id)];
     }
-    // One connection for each plugin id, and the new one wins: a plugin that starts again is not
-    // locked out by a connection that is dead but not yet seen as closed.
-    let mut out: Vec<Action> = state
+    // One connection for each plugin id, and the first one stays: a second process with the same
+    // id cannot push a plugin out. The id is free again when its connection ends.
+    let in_use = state
         .connections
         .iter()
-        .filter(|(other, conn)| **other != id && conn.plugin_id.as_deref() == Some(plugin_id))
-        .map(|(other, _)| Action::CloseConnection(*other))
-        .collect();
+        .any(|(other, conn)| *other != id && conn.plugin_id.as_deref() == Some(plugin_id));
+    if in_use {
+        return vec![Action::CloseConnection(id)];
+    }
     if let Some(conn) = state.connections.get_mut(&id) {
         conn.authed = true;
         conn.plugin_id = Some(plugin_id.to_owned());
     }
-    out.push(reply(id, Response::ok("hello")));
-    out
+    vec![reply(id, Response::ok("hello"))]
 }
 
 fn decide_authed_request(state: &mut RouterState, id: u64, req: Request) -> Vec<Action> {
@@ -1126,19 +1126,26 @@ mod tests {
     }
 
     #[test]
-    fn a_new_connection_with_the_same_plugin_id_replaces_the_old_one() {
+    fn a_second_connection_with_the_same_plugin_id_is_refused() {
         let mut s = state_with_token("secret");
         authed(&mut s, 1);
         decide(&mut s, Input::PluginConnected(2));
         let a = hello(&mut s, 2, "secret", "ping");
-        assert_eq!(a.len(), 2);
-        assert_eq!(a[0], Action::CloseConnection(1));
-        assert_eq!(response(&a[1]), json!({"did": "hello", "success": true}));
-        assert!(!s.connections.contains_key(&1));
-        assert!(is_authed(&s, 2));
-        // What the old connection still sends is not handled, and its end changes nothing.
-        assert!(request(&mut s, 1, "rooms", vec![]).is_empty());
+        assert_eq!(a, vec![Action::CloseConnection(2)]);
+        assert!(!s.connections.contains_key(&2));
+        // The first connection is as it was.
+        assert!(is_authed(&s, 1));
+        assert_eq!(s.connections[&1].plugin_id.as_deref(), Some("ping"));
+    }
+
+    #[test]
+    fn a_plugin_id_is_free_again_when_its_connection_ends() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
         decide(&mut s, Input::PluginDisconnected(1));
+        decide(&mut s, Input::PluginConnected(2));
+        let a = hello(&mut s, 2, "secret", "ping");
+        assert!(matches!(a.as_slice(), [Action::ToPlugin(2, _)]));
         assert!(is_authed(&s, 2));
     }
 

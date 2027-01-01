@@ -136,7 +136,8 @@ and `DISCONNECT`.
   state. A request for a connection that is not in the state gives no action. So nothing that a
   connection sends is handled after the router asked for its close (`decide`, `decide_request`).
 - At most one connection has a given plugin id. A correct `hello` with an id that another
-  connection has closes that other connection: the new one wins (`decide_hello`).
+  connection has is refused, and the new connection is closed: the first one stays
+  (`decide_hello`). The id is free again when its connection is gone from the state.
 - `hello` is valid once. On an authenticated connection it gets the failure response
   `already authenticated`, and the connection stays as it is.
 - `RouterState::rooms` is an allow-list of room ids. A message, a reaction or a redaction in
@@ -222,8 +223,12 @@ and `DISCONNECT`.
 
 Known limits. The code does not check these:
 
-- Two processes that use one plugin id push each other out, each time one of them connects.
-  The router cannot log; the runtime must report it.
+- A plugin cannot connect again while the core still holds its old connection. When a plugin
+  process ends, the core sees the end of the connection at once. When the machine or the
+  network of the plugin fails, the core can hold the dead connection for a long time: nothing
+  ends a connection that said `hello` and is silent. The plugin is locked out for that time.
+- A `hello` that is refused because its plugin id is in use gets no response, as each refused
+  `hello`: the connection closes. The router cannot log; the runtime must report it.
 - An entry of `RouterState::rooms` that is not a room id, such as an alias, matches no room, and
   the router cannot report it.
 - `RouterState::config` must hold no secrets, because each authenticated plugin can read every
@@ -239,10 +244,17 @@ Known limits. The code does not check these:
 - A message that the bot can decrypt only later gives no input, and neither does one that it
   cannot decrypt at all.
 - A command that a user sends while the bot is stopped, or while the network is down, for more
-  than 120 seconds gets no answer.
+  than 120 seconds gets no answer. The limit is the constant `MAX_AGE` in `matrix.rs`; the
+  configuration cannot change it. The rule compares with the clock of the machine of the bot,
+  so a clock that is wrong by more than 120 seconds makes the bot ignore every event.
 - A reply of the bot shows no quoted text in a Matrix client that does not read the relation.
   A reply to a message in a thread does not go into the thread.
-- The store passphrase cannot change. A new passphrase needs a new store and a new device.
+- The bot has no way to change the store passphrase. The SDK encrypts the store with a random
+  key and keeps that key in each database file, wrapped with the passphrase; it has no call
+  that wraps the key again. Today a new passphrase needs a new store directory and a new
+  manual login, which makes a new device; the recovery key gives that device the cross-signing
+  keys. A tool that wraps the key again, with the bot stopped, is an idea in
+  [ROADMAP.md](../../../ROADMAP.md).
 - The queue of a connection is bounded in frames, not in bytes. Accepted: the frames come from
   the router, and the codec builds none larger than `MAX_FRAME` and its digits.
 - When the socket closes a connection whose queue is full, the router does not hear of it until

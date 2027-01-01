@@ -221,7 +221,8 @@ pub struct MatrixConfig {
     pub access_token: String,
     /// The directory of the SDK store.
     pub store_dir: PathBuf,
-    /// The passphrase that encrypts the SDK store. It cannot change without a new store.
+    /// The passphrase that encrypts the SDK store. The bot cannot change it: a new passphrase
+    /// needs a new store and a new device.
     pub store_passphrase: String,
     /// The recovery key of the account, if the device must get the cross-signing keys.
     pub recovery_key: Option<String>,
