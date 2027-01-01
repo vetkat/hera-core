@@ -1,14 +1,25 @@
+use crate::input::Input;
 use crate::state::ConnId;
 use crate::store::locked;
 use crate::traits::PluginSocket;
 use hera_proto::frame::{frame_bounds, FrameError};
 use hera_proto::message::Request;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
+use tokio::time::timeout;
 
 /// The number of frames that can wait for one plugin. A frame more closes the connection.
 const OUTBOUND_QUEUE: usize = 256;
+
+/// The time that the write of one frame can take. After that the connection ends.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The most bytes that one read takes from a plugin.
+const READ_CHUNK: usize = 8192;
 
 /// The most bytes that can stand in front of the `{` of a frame: the digits of the size, with
 /// room for zeros in front.
@@ -75,6 +86,32 @@ impl FrameReader {
     }
 }
 
+/// Why a connection ended. The log line of a disconnect shows it.
+#[derive(Debug, thiserror::Error)]
+enum Cause {
+    /// The peer closed the stream.
+    #[error("the peer closed the stream")]
+    Eof,
+    /// A read gave an I/O error.
+    #[error("read error: {0}")]
+    ReadFailed(std::io::ErrorKind),
+    /// The peer sent bytes that are not a frame with a request.
+    #[error("protocol error: {0}")]
+    Protocol(ReadError),
+    /// The core closed the connection: the runtime asked for it, or the queue was full.
+    #[error("closed by the core")]
+    Closed,
+    /// A write gave an I/O error.
+    #[error("write error: {0}")]
+    WriteFailed(std::io::ErrorKind),
+    /// The plugin did not take a frame within [`WRITE_TIMEOUT`].
+    #[error("the plugin did not take a frame in time")]
+    WriteTimeout,
+    /// The inbound channel is closed.
+    #[error("the runtime is gone")]
+    RuntimeGone,
+}
+
 /// The sending ends of the outbound queues, by connection.
 type Table = HashMap<ConnId, mpsc::Sender<Vec<u8>>>;
 
@@ -122,12 +159,133 @@ impl PluginSocket for Writers {
     }
 }
 
+/// The server that plugins connect to.
+///
+/// It gives each connection a number, turns the bytes of the plugin into [`Input`] values for the
+/// runtime, and writes the frames that the runtime gives to [`Writers`]. For each connection the
+/// runtime gets one [`Input::PluginConnected`], then the requests in the order of the plugin,
+/// then one [`Input::PluginDisconnected`], and nothing after that.
+///
+/// A copy of a server shares the numbers and the table of connections.
+#[derive(Debug, Clone)]
+pub struct SocketServer {
+    inbound: mpsc::Sender<Input>,
+    writers: Writers,
+    next_id: Arc<AtomicU64>,
+}
+
+impl SocketServer {
+    /// Makes a server that sends its inputs to `inbound`.
+    pub fn new(inbound: mpsc::Sender<Input>) -> Self {
+        Self {
+            inbound,
+            writers: Writers::default(),
+            next_id: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    /// Gives the table of connections, for the runtime.
+    pub fn writers(&self) -> Writers {
+        self.writers.clone()
+    }
+
+    /// Handles one connection until it ends.
+    async fn serve<S>(&self, mut stream: S)
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        // The connection is in the table before the runtime hears of it, so the runtime can
+        // send as soon as it sees `PluginConnected`.
+        let mut outbound = self.writers.register(id);
+        tracing::info!(conn = id, "plugin connected");
+
+        let cause = if self.inbound.send(Input::PluginConnected(id)).await.is_ok() {
+            self.exchange(id, &mut stream, &mut outbound).await
+        } else {
+            Cause::RuntimeGone
+        };
+
+        self.writers.close(id);
+        // Dropping the stream closes it for the peer.
+        drop(stream);
+        tracing::info!(conn = id, %cause, "plugin disconnected");
+        // This is the last thing the task does, so no input for the connection follows it. If
+        // the runtime is gone, nobody is left to tell.
+        let _ = self.inbound.send(Input::PluginDisconnected(id)).await;
+    }
+
+    /// Passes requests to the runtime and frames to the plugin, until the connection must end.
+    /// Gives the cause of the end.
+    async fn exchange<S>(
+        &self,
+        id: ConnId,
+        stream: &mut S,
+        outbound: &mut mpsc::Receiver<Vec<u8>>,
+    ) -> Cause
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        let mut reader = FrameReader::default();
+        let mut chunk = vec![0u8; READ_CHUNK];
+        loop {
+            // The task reads and writes in turn, never both at once. `select!` drops the future
+            // of the read before it runs a branch, so a branch can use the stream. Both futures
+            // can be dropped without loss of data.
+            tokio::select! {
+                read = stream.read(&mut chunk) => {
+                    // After a close, bytes of the peer give no request.
+                    if outbound.is_closed() {
+                        return Cause::Closed;
+                    }
+                    let bytes = match read {
+                        Ok(0) => return Cause::Eof,
+                        Ok(count) => chunk.get(..count).unwrap_or_default(),
+                        Err(error) => return Cause::ReadFailed(error.kind()),
+                    };
+                    reader.extend(bytes);
+                    loop {
+                        match reader.next_request() {
+                            Ok(Some(request)) => {
+                                // A full channel makes the task wait here. It then reads no
+                                // more, so the plugin cannot send faster than the runtime works.
+                                let input = Input::PluginRequest(id, request);
+                                if self.inbound.send(input).await.is_err() {
+                                    return Cause::RuntimeGone;
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(error) => return Cause::Protocol(error),
+                        }
+                    }
+                }
+                frame = outbound.recv() => {
+                    // After a close, the frames that are left in the queue are dropped.
+                    let frame = match frame {
+                        Some(frame) if !outbound.is_closed() => frame,
+                        _ => return Cause::Closed,
+                    };
+                    match timeout(WRITE_TIMEOUT, stream.write_all(&frame)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => return Cause::WriteFailed(error.kind()),
+                        Err(_) => return Cause::WriteTimeout,
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use hera_proto::frame::{encode_frame, MAX_FRAME};
     use serde_json::{json, Value};
+    use std::future::Future;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+    use tokio::task::JoinHandle;
+    use tokio::time::Instant;
 
     fn request(action: &str, params: Vec<Value>) -> Request {
         Request {
@@ -339,5 +497,197 @@ mod tests {
             rest = tail;
         }
         assert_eq!(got, sent);
+    }
+
+    /// Waits for `future`, but not for ever: a fault then fails the test and does not hang it.
+    /// The clock of the connection cases is virtual, so the hour costs no time.
+    async fn within<T>(future: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(3600), future)
+            .await
+            .unwrap()
+    }
+
+    /// The next input that the runtime would get.
+    async fn input(inbound: &mut mpsc::Receiver<Input>) -> Input {
+        within(inbound.recv()).await.unwrap()
+    }
+
+    /// A server, and the receiving end of its inbound channel with room for `room` inputs.
+    fn server(room: usize) -> (SocketServer, mpsc::Receiver<Input>) {
+        let (sender, receiver) = mpsc::channel(room);
+        (SocketServer::new(sender), receiver)
+    }
+
+    /// Starts `serve` on an in-memory stream with a buffer of `buffer` bytes. Gives the end of
+    /// the plugin, and the task.
+    fn connect(server: &SocketServer, buffer: usize) -> (DuplexStream, JoinHandle<()>) {
+        let (client, stream) = tokio::io::duplex(buffer);
+        let server = server.clone();
+        let task = tokio::spawn(async move { server.serve(stream).await });
+        (client, task)
+    }
+
+    /// All bytes that the plugin gets until the end of the stream.
+    async fn read_to_end(client: &mut DuplexStream) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        within(client.read_to_end(&mut bytes)).await.unwrap();
+        bytes
+    }
+
+    /// The task has ended, and the runtime gets nothing more.
+    async fn assert_nothing_more(task: JoinHandle<()>, inbound: &mut mpsc::Receiver<Input>) {
+        within(task).await.unwrap();
+        assert_eq!(inbound.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    }
+
+    const BUFFER: usize = 64 * 1024;
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_gives_connect_request_disconnect() {
+        let (server, mut inbound) = server(16);
+        let (mut client, task) = connect(&server, BUFFER);
+        assert_eq!(input(&mut inbound).await, Input::PluginConnected(1));
+
+        let bytes = frame(&hello());
+        let (front, back) = bytes.split_at(10);
+        client.write_all(front).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        client.write_all(back).await.unwrap();
+        assert_eq!(input(&mut inbound).await, Input::PluginRequest(1, hello()));
+
+        drop(client);
+        assert_eq!(input(&mut inbound).await, Input::PluginDisconnected(1));
+        assert_nothing_more(task, &mut inbound).await;
+        assert!(locked(&server.writers().table).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_numbers_are_separate() {
+        let (server, mut inbound) = server(16);
+        let (mut first, _first_task) = connect(&server, BUFFER);
+        assert_eq!(input(&mut inbound).await, Input::PluginConnected(1));
+        let (mut second, _second_task) = connect(&server, BUFFER);
+        assert_eq!(input(&mut inbound).await, Input::PluginConnected(2));
+
+        server.writers().send(2, b"for two".to_vec());
+        let mut bytes = [0u8; 7];
+        within(second.read_exact(&mut bytes)).await.unwrap();
+        assert_eq!(&bytes, b"for two");
+
+        server.writers().close(1);
+        assert_eq!(read_to_end(&mut first).await, b"");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_writes_frames_in_order() {
+        let (server, mut inbound) = server(16);
+        let (mut client, _task) = connect(&server, BUFFER);
+        assert_eq!(input(&mut inbound).await, Input::PluginConnected(1));
+
+        server.writers().send(1, b"first,".to_vec());
+        server.writers().send(1, b"second".to_vec());
+        let mut bytes = [0u8; 12];
+        within(client.read_exact(&mut bytes)).await.unwrap();
+        assert_eq!(&bytes, b"first,second");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_drops_frames_and_bytes_after_a_close() {
+        let (server, mut inbound) = server(16);
+        // Without the check after a read, the result depends on the branch that `select!` takes
+        // first, so one round is not enough.
+        for id in 1..=50 {
+            let (mut client, task) = connect(&server, BUFFER);
+            assert_eq!(input(&mut inbound).await, Input::PluginConnected(id));
+
+            server.writers().send(id, b"frame".to_vec());
+            server.writers().close(id);
+            client.write_all(&frame(&hello())).await.unwrap();
+
+            assert_eq!(read_to_end(&mut client).await, b"");
+            assert_eq!(input(&mut inbound).await, Input::PluginDisconnected(id));
+            assert_nothing_more(task, &mut inbound).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_ends_for_bytes_that_are_not_a_frame() {
+        let (server, mut inbound) = server(16);
+        let wrong: [Vec<u8>; 3] = [
+            b"GET / HTTP/1.1\r\n\r\n".to_vec(),
+            vec![b'1'; MAX_PREFIX + 1],
+            encode_frame(r#"{"x":1}"#),
+        ];
+        for (id, bytes) in (1..).zip(wrong) {
+            let (mut client, task) = connect(&server, BUFFER);
+            assert_eq!(input(&mut inbound).await, Input::PluginConnected(id));
+            client.write_all(&bytes).await.unwrap();
+
+            assert_eq!(read_to_end(&mut client).await, b"");
+            assert_eq!(input(&mut inbound).await, Input::PluginDisconnected(id));
+            assert_nothing_more(task, &mut inbound).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_ends_when_a_write_takes_too_long() {
+        let (server, mut inbound) = server(16);
+        // The plugin never reads, and the stream holds 64 bytes.
+        let (_client, _task) = connect(&server, 64);
+        assert_eq!(input(&mut inbound).await, Input::PluginConnected(1));
+
+        let start = Instant::now();
+        server.writers().send(1, vec![b'a'; 1024]);
+        assert_eq!(input(&mut inbound).await, Input::PluginDisconnected(1));
+        let waited = start.elapsed();
+        assert!(waited >= WRITE_TIMEOUT, "{waited:?}");
+        assert!(waited < WRITE_TIMEOUT + Duration::from_secs(1), "{waited:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_disconnect_comes_last_when_the_runtime_is_slow() {
+        let (server, mut inbound) = server(1);
+        let (mut client, task) = connect(&server, BUFFER);
+        let second = request("rooms", vec![]);
+        let third = request("is_admin", vec![json!("@a:hs")]);
+        let mut bytes = frame(&hello());
+        bytes.extend(frame(&second));
+        bytes.extend(frame(&third));
+        client.write_all(&bytes).await.unwrap();
+
+        assert_eq!(input(&mut inbound).await, Input::PluginConnected(1));
+        // After the first request, the task has read all three and waits for room.
+        assert_eq!(input(&mut inbound).await, Input::PluginRequest(1, hello()));
+        server.writers().close(1);
+
+        assert_eq!(input(&mut inbound).await, Input::PluginRequest(1, second));
+        assert_eq!(input(&mut inbound).await, Input::PluginRequest(1, third));
+        assert_eq!(input(&mut inbound).await, Input::PluginDisconnected(1));
+        assert_nothing_more(task, &mut inbound).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_ends_when_the_runtime_is_gone() {
+        let (server, inbound) = server(16);
+        drop(inbound);
+        let (_client, task) = connect(&server, BUFFER);
+        within(task).await.unwrap();
+        assert!(locked(&server.writers().table).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_ends_at_once_when_its_queue_is_full() {
+        let (server, mut inbound) = server(16);
+        let (_client, task) = connect(&server, 64);
+        assert_eq!(input(&mut inbound).await, Input::PluginConnected(1));
+
+        let start = Instant::now();
+        for _ in 0..=OUTBOUND_QUEUE {
+            server.writers().send(1, b"frame".to_vec());
+        }
+        assert_eq!(input(&mut inbound).await, Input::PluginDisconnected(1));
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert_nothing_more(task, &mut inbound).await;
+        assert!(locked(&server.writers().table).is_empty());
     }
 }
