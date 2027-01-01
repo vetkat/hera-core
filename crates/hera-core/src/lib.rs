@@ -7,6 +7,9 @@
 //! are slated for formal verification once the router logic lands — see the `hera-proto` crate's
 //! verification docs for the approach already applied to the framing codec.
 #![deny(missing_docs)]
+// The futures of `matrix-sdk` are deep types. To prove that one is `Send`, which a task needs, the
+// compiler needs more than its default limit.
+#![recursion_limit = "256"]
 
 /// Effects the router emits for the host to perform.
 pub mod action;

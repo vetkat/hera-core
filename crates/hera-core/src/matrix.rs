@@ -1,14 +1,36 @@
 use crate::action::MatrixAction;
-use crate::input::MatrixInput;
+use crate::input::{Input, MatrixInput};
+use crate::traits::MatrixTransport;
 use anyhow::Context;
+use async_trait::async_trait;
+use matrix_sdk::authentication::matrix::MatrixSession;
+use matrix_sdk::config::{RequestConfig, SyncSettings};
+use matrix_sdk::room::Room;
+use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::reaction::{OriginalSyncReactionEvent, ReactionEventContent};
 use matrix_sdk::ruma::events::relation::{Annotation, InReplyTo, Reply};
+use matrix_sdk::ruma::events::room::encrypted::OriginalSyncRoomEncryptedEvent;
 use matrix_sdk::ruma::events::room::message::{
     MessageFormat, MessageType, OriginalSyncRoomMessageEvent, Relation, RoomMessageEventContent,
 };
 use matrix_sdk::ruma::events::room::redaction::OriginalSyncRoomRedactionEvent;
-use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, UserId};
-use std::time::Duration;
+use matrix_sdk::ruma::{
+    EventId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId,
+    RoomId, UserId,
+};
+use matrix_sdk::{Client, LoopCtrl, RoomMemberships, RoomState, SessionMeta, SessionTokens};
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+/// The time limit of one call of [`MatrixTransport::send`] or [`MatrixTransport::members`].
+const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The wait after a sync that failed.
+const SYNC_RETRY: Duration = Duration::from_secs(5);
 
 /// An event gives an input only when its time stamp differs at most this much from the clock.
 const MAX_AGE: Duration = Duration::from_secs(120);
@@ -116,7 +138,7 @@ fn link_input(was_up: bool, sync_ok: bool) -> Option<MatrixInput> {
 #[derive(Debug)]
 enum Outgoing {
     /// A message event.
-    Message(RoomMessageEventContent),
+    Message(Box<RoomMessageEventContent>),
     /// A reaction event.
     Reaction(ReactionEventContent),
     /// A redaction of the event `target`.
@@ -133,14 +155,14 @@ fn outgoing(action: &MatrixAction) -> anyhow::Result<(OwnedRoomId, Outgoing)> {
     let (room, request) = match action {
         MatrixAction::Message { room, body } => (
             room,
-            Outgoing::Message(RoomMessageEventContent::text_plain(body.as_str())),
+            Outgoing::Message(Box::new(RoomMessageEventContent::text_plain(body.as_str()))),
         ),
         MatrixAction::MessageFormatted { room, plain, html } => (
             room,
-            Outgoing::Message(RoomMessageEventContent::text_html(
+            Outgoing::Message(Box::new(RoomMessageEventContent::text_html(
                 plain.as_str(),
                 html.as_str(),
-            )),
+            ))),
         ),
         MatrixAction::Reply {
             room,
@@ -150,7 +172,7 @@ fn outgoing(action: &MatrixAction) -> anyhow::Result<(OwnedRoomId, Outgoing)> {
             let mut content = RoomMessageEventContent::text_plain(body.as_str());
             let target = InReplyTo::new(event_id(in_reply_to)?);
             content.relates_to = Some(Relation::Reply(Reply::new(target)));
-            (room, Outgoing::Message(content))
+            (room, Outgoing::Message(Box::new(content)))
         }
         MatrixAction::React {
             room,
@@ -183,6 +205,279 @@ fn outgoing(action: &MatrixAction) -> anyhow::Result<(OwnedRoomId, Outgoing)> {
 /// Reads an event id from an action.
 fn event_id(text: &str) -> anyhow::Result<OwnedEventId> {
     EventId::parse(text).with_context(|| format!("`{text}` is not a valid event id"))
+}
+
+/// What [`MatrixClient::connect`] needs. The runtime fills it from the configuration.
+///
+/// Its `Debug` text shows neither the access token, the store passphrase nor the recovery key.
+pub struct MatrixConfig {
+    /// The URL of the homeserver.
+    pub homeserver_url: String,
+    /// The full Matrix id of the bot, such as `@hera:example.org`.
+    pub user_id: String,
+    /// The device id that the operator chose at the manual login.
+    pub device_id: String,
+    /// The access token that the manual login gave.
+    pub access_token: String,
+    /// The directory of the SDK store.
+    pub store_dir: PathBuf,
+    /// The passphrase that encrypts the SDK store. It cannot change without a new store.
+    pub store_passphrase: String,
+    /// The recovery key of the account, if the device must get the cross-signing keys.
+    pub recovery_key: Option<String>,
+}
+
+impl fmt::Debug for MatrixConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MatrixConfig")
+            .field("homeserver_url", &self.homeserver_url)
+            .field("user_id", &self.user_id)
+            .field("device_id", &self.device_id)
+            .field("store_dir", &self.store_dir)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The current time in milliseconds since 1970, for the age rule.
+fn now_ms() -> u64 {
+    let since_1970 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(since_1970.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Tells if this device has the cross-signing keys of the account.
+async fn has_cross_signing_keys(client: &Client) -> bool {
+    client
+        .encryption()
+        .cross_signing_status()
+        .await
+        .is_some_and(|status| status.is_complete())
+}
+
+/// The [`MatrixTransport`] on `matrix-sdk`: one device of the account of the bot.
+///
+/// No test runs this type, because it talks to a homeserver. Its rules with branches are in the
+/// pure functions of this module.
+#[derive(Debug, Clone)]
+pub struct MatrixClient {
+    client: Client,
+}
+
+impl MatrixClient {
+    /// Opens the SDK store, restores the session of the device and checks the access token.
+    ///
+    /// If a recovery key is configured and the device does not have the cross-signing keys, the
+    /// key is used. An error of any step is returned: the bot must not start then.
+    pub async fn connect(config: &MatrixConfig) -> anyhow::Result<Self> {
+        let client = Client::builder()
+            .homeserver_url(&config.homeserver_url)
+            .sqlite_store(&config.store_dir, Some(&config.store_passphrase))
+            .request_config(RequestConfig::short_retry())
+            .build()
+            .await
+            .context("cannot open the SDK store or reach the homeserver")?;
+
+        let user_id = OwnedUserId::try_from(config.user_id.as_str())
+            .with_context(|| format!("`{}` is not a valid user id", config.user_id))?;
+        let device_id = OwnedDeviceId::from(config.device_id.as_str());
+        let session = MatrixSession {
+            meta: SessionMeta {
+                user_id: user_id.clone(),
+                device_id: device_id.clone(),
+            },
+            tokens: SessionTokens {
+                access_token: config.access_token.clone(),
+                refresh_token: None,
+            },
+        };
+        client.restore_session(session).await.with_context(|| {
+            format!("cannot restore the session of {user_id}, device {device_id}")
+        })?;
+
+        let owner = client
+            .whoami()
+            .await
+            .context("the homeserver does not accept the access token")?;
+        if owner.user_id != user_id || owner.device_id.as_ref() != Some(&device_id) {
+            anyhow::bail!(
+                "the access token is of {}, device {:?}, not of {user_id}, device {device_id}",
+                owner.user_id,
+                owner.device_id
+            );
+        }
+
+        if let Some(key) = &config.recovery_key {
+            client
+                .encryption()
+                .wait_for_e2ee_initialization_tasks()
+                .await;
+            if !has_cross_signing_keys(&client).await {
+                if let Err(error) = client.encryption().recovery().recover(key).await {
+                    // The key can give the cross-signing keys and then fail on the key backup.
+                    if !has_cross_signing_keys(&client).await {
+                        return Err(error).context("cannot use the recovery key");
+                    }
+                    tracing::warn!(%error, "the recovery key gave the keys, with an error");
+                }
+            }
+        }
+        Ok(Self { client })
+    }
+
+    /// Gives the runtime the inputs of Matrix, until the homeserver refuses the access token.
+    ///
+    /// Call it once. It sends [`MatrixInput::Connected`] first. It returns only with an error;
+    /// to stop it, drop its future. A closed `inbound` channel is not an error: the inputs are
+    /// then dropped.
+    pub async fn run_sync(&self, inbound: mpsc::Sender<Input>) -> anyhow::Result<()> {
+        let own = self
+            .client
+            .user_id()
+            .context("the SDK client has no session")?
+            .to_string();
+
+        // The send fails only when the runtime has stopped.
+        let _ = inbound.send(Input::Matrix(MatrixInput::Connected)).await;
+
+        let (tx, me) = (inbound.clone(), own.clone());
+        self.client
+            .add_event_handler(move |event: OriginalSyncRoomMessageEvent, room: Room| {
+                let (tx, me) = (tx.clone(), me.clone());
+                async move {
+                    let input = message_input(room.room_id().as_str(), &me, now_ms(), &event);
+                    forward(&tx, input).await;
+                }
+            });
+        let (tx, me) = (inbound.clone(), own.clone());
+        self.client
+            .add_event_handler(move |event: OriginalSyncReactionEvent, room: Room| {
+                let (tx, me) = (tx.clone(), me.clone());
+                async move {
+                    let input = reaction_input(room.room_id().as_str(), &me, now_ms(), &event);
+                    forward(&tx, input).await;
+                }
+            });
+        let (tx, me) = (inbound.clone(), own);
+        self.client
+            .add_event_handler(move |event: OriginalSyncRoomRedactionEvent, room: Room| {
+                let (tx, me) = (tx.clone(), me.clone());
+                async move {
+                    let input = redaction_input(room.room_id().as_str(), &me, now_ms(), &event);
+                    forward(&tx, input).await;
+                }
+            });
+        self.client.add_event_handler(
+            |event: OriginalSyncRoomEncryptedEvent, room: Room| async move {
+                // Without the age rule, a new SDK store gives one line for each old event.
+                if is_current(now_ms(), event.origin_server_ts.get().into()) {
+                    tracing::warn!(
+                        room = %room.room_id(),
+                        event = %event.event_id,
+                        "cannot decrypt an event"
+                    );
+                }
+            },
+        );
+
+        // `connect` reached the homeserver, so the link counts as up before the first sync.
+        let was_up = AtomicBool::new(true);
+        let rooms_logged = AtomicBool::new(false);
+        let (was_up, rooms_logged, inbound) = (&was_up, &rooms_logged, &inbound);
+        self.client
+            .sync_with_result_callback(SyncSettings::default(), |result| async move {
+                let sync_ok = result.is_ok();
+                let change = link_input(was_up.swap(sync_ok, Ordering::Relaxed), sync_ok);
+                forward(inbound, change).await;
+                match result {
+                    Ok(_) => {
+                        if !rooms_logged.swap(true, Ordering::Relaxed) {
+                            let rooms: Vec<String> = self
+                                .client
+                                .joined_rooms()
+                                .iter()
+                                .map(|room| room.room_id().to_string())
+                                .collect();
+                            tracing::info!(?rooms, "the first sync worked");
+                        }
+                    }
+                    Err(error)
+                        if matches!(
+                            error.client_api_error_kind(),
+                            Some(ErrorKind::UnknownToken { .. })
+                        ) =>
+                    {
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "a sync failed");
+                        tokio::time::sleep(SYNC_RETRY).await;
+                    }
+                }
+                Ok(LoopCtrl::Continue)
+            })
+            .await
+            .context("the homeserver refuses the access token")
+    }
+
+    /// Looks up a room that the bot is joined to.
+    fn joined_room(&self, room_id: &RoomId) -> anyhow::Result<Room> {
+        let room = self
+            .client
+            .get_room(room_id)
+            .with_context(|| format!("the bot does not know the room {room_id}"))?;
+        // The SDK checks this for a message, but not for a redaction or for the members.
+        if room.state() != RoomState::Joined {
+            anyhow::bail!("the bot is not joined to the room {room_id}");
+        }
+        Ok(room)
+    }
+}
+
+/// Sends an input to the runtime, if there is one.
+async fn forward(inbound: &mpsc::Sender<Input>, input: Option<MatrixInput>) {
+    if let Some(input) = input {
+        // The send fails only when the runtime has stopped. The input is then dropped.
+        let _ = inbound.send(Input::Matrix(input)).await;
+    }
+}
+
+#[async_trait]
+impl MatrixTransport for MatrixClient {
+    async fn send(&self, action: MatrixAction) -> anyhow::Result<()> {
+        let (room_id, request) = outgoing(&action)?;
+        let room = self.joined_room(&room_id)?;
+        let sent = async {
+            match request {
+                Outgoing::Message(content) => {
+                    room.send(*content).await?;
+                }
+                Outgoing::Reaction(content) => {
+                    room.send(content).await?;
+                }
+                Outgoing::Redaction { target, reason } => {
+                    room.redact(&target, reason.as_deref(), None).await?;
+                }
+            }
+            anyhow::Ok(())
+        };
+        timeout(SEND_TIMEOUT, sent)
+            .await
+            .context("the homeserver did not answer in time; the result is not known")?
+    }
+
+    async fn members(&self, room: &str) -> anyhow::Result<Vec<String>> {
+        let room_id = OwnedRoomId::try_from(room)
+            .with_context(|| format!("`{room}` is not a valid room id"))?;
+        let room = self.joined_room(&room_id)?;
+        let members = timeout(SEND_TIMEOUT, room.members(RoomMemberships::JOIN))
+            .await
+            .context("the homeserver did not answer in time")??;
+        Ok(members
+            .iter()
+            .map(|member| member.user_id().to_string())
+            .collect())
+    }
 }
 
 #[cfg(test)]
@@ -561,5 +856,34 @@ mod tests {
         for action in each_action(ROOM, "event").into_iter().skip(2) {
             assert!(outgoing(&action).is_err(), "{action:?}");
         }
+    }
+
+    /// A check of the compiler only, never called: the runtime starts these futures as tasks,
+    /// so they must be `Send`.
+    #[allow(dead_code)]
+    fn the_futures_of_the_client_are_send(
+        client: &'static MatrixClient,
+        config: &'static MatrixConfig,
+        inbound: mpsc::Sender<Input>,
+    ) {
+        fn is_send<T: Send>(_: T) {}
+        is_send(MatrixClient::connect(config));
+        is_send(client.run_sync(inbound));
+    }
+
+    #[test]
+    fn config_1_debug_shows_no_secret() {
+        let config = MatrixConfig {
+            homeserver_url: "https://hs".into(),
+            user_id: OWN.into(),
+            device_id: "HERA".into(),
+            access_token: "tok-SECRET".into(),
+            store_dir: PathBuf::from("store"),
+            store_passphrase: "pass-SECRET".into(),
+            recovery_key: Some("key-SECRET".into()),
+        };
+        let text = format!("{config:?}");
+        assert!(!text.contains("SECRET"), "{text}");
+        assert!(text.contains(OWN), "{text}");
     }
 }
