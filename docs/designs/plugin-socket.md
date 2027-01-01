@@ -69,13 +69,17 @@ one decides how the bot behaves when a plugin is slow, wrong or hostile.
 
 ## Open Questions
 
-None.
+* **The test on a real listener.** The project rule says no real network in tests. Issue #3 asks
+  for a test on an ephemeral listener, and without one no test runs `run`. This design keeps one
+  such test on `127.0.0.1:0`, with a time limit, as the one named exception. The other choice is
+  to cut it; `run` then has no test until T14 uses a real socket. The maintainer decides in the
+  pull request.
 
 ## Critical User Journeys (CUJs)
 
 ### CUJ 1: A plugin connects and sends `hello`
 
-The plugin opens a TCP connection and sends `41{"do":"hello","params":["token","ping"]}`. The
+The plugin opens a TCP connection and sends `40{"do":"hello","params":["token","ping"]}`. The
 bytes arrive in two pieces. The runtime gets `PluginConnected(1)` and then
 `PluginRequest(1, hello)`. The plugin ends. The runtime gets `PluginDisconnected(1)`.
 
@@ -106,9 +110,9 @@ Covered by: reader cases 5 to 8, connection case 5.
 
 A plugin subscribed to each message and then stops reading. The bot keeps working for all other
 plugins. When 64 frames wait for the plugin, the socket closes the connection. The connection
-ends at most 10 seconds later.
+ends at most 20 seconds later.
 
-Covered by: connection cases 7 and 8.
+Covered by: connection cases 7 and 8, and the case of `Writers`.
 
 ## Technical Plan (Architecture)
 
@@ -140,7 +144,8 @@ Both methods return at once and cannot fail for the caller:
   happens: the plugin is gone, and its `PluginDisconnected` is in the inbound channel or was
   handled. If the queue is full, `send` drops the frame and closes the connection, as `close`
   does.
-* `close` removes the connection from the table. Frames that are in the queue are still written.
+* `close` removes the connection from the table. The connection reads no more requests. Frames
+  that are in the queue are still written, as far as the plugin takes them within `WRITE_TIMEOUT`.
   Then the connection ends. A second `close`, or a `close` of a number that does not exist, does
   nothing.
 
@@ -153,7 +158,7 @@ runtime could do nothing with an error other than log it, and the implementation
 does no I/O, so its tests are plain function calls.
 
 ```rust
-struct FrameReader { buf: Vec<u8>, pos: usize }
+struct FrameReader { buf: Vec<u8> }
 
 enum ReadError {
     Frame(FrameError),   // the decoder refused the bytes
@@ -171,11 +176,11 @@ impl FrameReader {
 bytes that are left are the start of a frame. The caller calls it until it gives `None` or an
 error.
 
-* `next_request` runs `decode_frame` on the bytes from `pos` and moves `pos` past the frame. It
-  does not remove bytes from the front for each frame, because that moves the rest of the buffer
-  each time.
-* When the answer is `None`, it removes the used bytes and the line ends at the front, and sets
-  `pos` to 0. `decode_frame` skips line ends before a frame, so this changes no result.
+* `next_request` runs `decode_frame` on the buffer and removes the bytes of the frame from the
+  front.
+* When the answer is "not complete", it removes the line ends at the front. `decode_frame` skips
+  line ends before a frame, so this changes no result. A plugin that sends a line end from time to
+  time to keep its connection alive then never fills the buffer.
 * Then, if more than `MAX_FRAME + 32` bytes are left, it gives `TooLong`. A complete frame is at
   most 7 digits and `MAX_FRAME` bytes. The 32 leaves room for zeros in front of the size. This
   ends the digits-only stream of issue #23.
@@ -188,7 +193,7 @@ error.
 `SocketServer::serve` handles one connection, on any stream:
 
 ```rust
-pub async fn serve<S>(&self, stream: S)
+async fn serve<S>(&self, stream: S)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static;
 ```
@@ -205,6 +210,12 @@ The steps:
    * **A frame is in the queue.** Write it, within `WRITE_TIMEOUT` = 10 seconds. A write error or
      the time limit ends the loop. If the queue is empty and its sending end is gone (`close`),
      the loop ends.
+
+   At the top of each turn the task looks whether the sending end is gone (`rx.is_closed()`). If
+   so, the connection is closing: the task no longer waits for bytes, and all writes that are left
+   share one time limit of `WRITE_TIMEOUT` from that moment. A write that was in progress when
+   the close came has its own limit, so a connection ends at most 2 x `WRITE_TIMEOUT` after a
+   close.
 5. Remove the number from the table.
 6. Send `PluginDisconnected(id)` to the runtime.
 
@@ -231,8 +242,10 @@ pub struct Writers { /* Arc<Mutex<HashMap<ConnId, mpsc::Sender<Vec<u8>>>>> */ }
 `Writers` implements `PluginSocket`. `send` uses `try_send`, which does not wait. `close` removes
 the entry; dropping the sending end is the signal for the task. The lock is a `std::sync::Mutex`
 that is held for one map operation and never across an `.await`. A poisoned lock is recovered, as
-in the property store. The helper for that, `locked`, moves from `store.rs` to a new module
-`lock.rs` so both can use it.
+in the property store, with the helper `locked` of `store.rs`, which becomes `pub(crate)`.
+
+A private method `register(id)` makes the queue, puts the sending end in the table and gives the
+receiving end to the task.
 
 ### The server and the accept loop
 
@@ -243,23 +256,28 @@ pub struct SocketServer { /* inbound sender, Writers, counter */ }
 impl SocketServer {
     pub fn new(inbound: mpsc::Sender<Input>) -> Self;
     pub fn writers(&self) -> Writers;
-    pub async fn serve<S>(&self, stream: S);
-    pub async fn run(self, listener: TcpListener) -> anyhow::Result<()>;
+    async fn serve<S>(&self, stream: S);   // private
+    pub async fn run(self, listener: TcpListener);
 }
 ```
 
-`run` accepts connections for ever and starts one task with `serve` for each. When `accept` gives
-an error, `run` logs it, waits 100 ms and goes on. Such an error is about one connection, or about
-a lack of file descriptors; the wait keeps the loop from spinning in the second case. `run` never
-returns `Ok`; the return type leaves room for an error that must end the server.
+`run` accepts connections for ever and starts one task with `serve` for each; the server is
+`Clone` so each task has its own copy. When `accept` gives an error, `run` logs it, waits 100 ms
+and goes on. Such an error is about one connection, or about a lack of file descriptors; the wait
+keeps the loop from spinning in the second case. No error ends the server, so `run` returns
+nothing. The plan has `anyhow::Result<()>` there.
 
 ### Limits of one connection
 
 | What | Limit |
 | --- | --- |
 | Bytes held by the reader | `MAX_FRAME + 32`, plus one read of 8 KiB |
-| Frames that wait for the plugin | 64, each at most what the runtime gives |
+| Frames that wait for the plugin | 64. The socket does not check their size: 64 x `MAX_FRAME` if the runtime gives no larger frame |
 | Time for one write | 10 seconds |
+| Time from a close to the end | 20 seconds |
+
+One more cost is outside these limits: a request of 1 MiB is parsed into JSON values, which can
+take several times that size, and waits in the inbound channel.
 
 ## Alternatives Considered
 
@@ -281,8 +299,12 @@ which it cannot detect.
 
 The plan does this. The two tasks then must tell each other about the end, and the order of
 `PluginDisconnected` against the last request needs care. One task that waits for both things has
-one end and one place that sends `PluginDisconnected`. The cost: the task does not write while it
-waits for the runtime to take a request.
+one end and one place that sends `PluginDisconnected`. The costs, all accepted:
+
+* The task does not write while it waits for the runtime to take a request. If the runtime is far
+  behind, a healthy plugin can reach 64 waiting frames and lose its connection.
+* The task does not read during a write. A plugin that sends much and reads nothing while the
+  core writes to it makes both wait, and loses its connection at the time limit.
 
 ### Alternative D: Answer a bad frame with a failure response
 
@@ -297,7 +319,13 @@ The SDK for plugins (T13) needs the same work for responses and events. A reader
 payloads as text could serve both. It would be public API of `hera-proto`, and the project rules
 ask for a Kani harness on codec code. T13 can move it when it has the second user.
 
-### Alternative F: No time limit for a write
+### Alternative F: `tokio_util::codec::FramedRead`
+
+The crate `tokio-util` has the usual tool for this: a `Decoder` over `frame_bounds` gives a stream
+of frames. It would be a new dependency for about 30 lines of reader, and the reader here is
+tested without I/O. If T13 wants one reader for the core and the SDK, it can choose again.
+
+### Alternative G: No time limit for a write
 
 Without it, a plugin that does not read keeps its connection, a task and up to 64 frames until
 its TCP connection dies. That can be never. The time limit is one line and one test.
@@ -308,7 +336,9 @@ its TCP connection dies. That can be never. The time limit is one line and one t
   number, and a connection that sends nothing stays open. Each costs a task and a file descriptor,
   not more than the limits above in memory. *Mitigation*: the deployment puts the port on a
   network that only plugins reach; T16 writes the manifests. A limit and a time limit for the
-  first frame are in Future Improvements and in a new issue.
+  first frame are in Future Improvements and in a new issue. That issue also gets a proposal
+  from the review: a small size limit for the first frame, so a peer without the token cannot
+  make the core hold and parse 1 MiB.
 * **Requests after a close.** `close` does not stop requests that the task already read. The
   router keeps a connection in its state after it asked for a close, until `PluginDisconnected`.
   So a peer that sends a wrong `hello` and a correct one in the same piece is closed, and the
@@ -316,11 +346,12 @@ its TCP connection dies. That can be never. The time limit is one line and one t
   nothing for it: its connection is gone from the table. No frame reaches it and no harm follows
   in the router as it is, but the rule "closed means ignored" belongs in the router.
   *Mitigation*: a new issue for the router. Not changed here.
-* **The test on a real listener.** The project rule says no real network in tests; issue #3 asks
-  for a test on an ephemeral listener. Without one, nothing runs `run`. *Mitigation*: all behavior
-  is tested in memory. One test binds `127.0.0.1:0` and checks connect, `hello` and disconnect
-  through `run`. It needs no network outside the machine and no fixed port. The pull request names
-  it as the one exception, for the maintainer to refuse.
+* **The test on a real listener.** See Open Questions. All behavior of a connection is tested in
+  memory. The listener test needs no network outside the machine and no fixed port. It cannot
+  make `accept` fail, so the branch "log, wait, go on" of `run` has no test.
+* **Memory of the outbound queue.** The bound is in frames, not bytes: 64 small events are a few
+  KiB, 64 large responses are 64 MiB. *Mitigation*: accepted. T12 must give the socket no frame
+  larger than `MAX_FRAME` plus its size digits; this task writes that under Task 12.
 * **The last frame before a close can be lost.** The task closes the stream after the last write.
   If the plugin sent bytes that the core did not read, TCP can reset the connection, and the
   plugin can miss the last frame. *Mitigation*: accepted. The router sends no response together
@@ -344,8 +375,9 @@ its TCP connection dies. That can be never. The time limit is one line and one t
 
 ## Future Improvements
 
-* **Limits for hostile peers**: a maximum number of connections, and a time limit for the first
-  frame.
+* **Limits for hostile peers**: a maximum number of connections, and a time limit and a size
+  limit for the first frame.
+* **A queue bound in bytes**: in place of the bound in frames.
 * **The reader in `hera-proto`**: when the SDK (T13) needs it.
 
 --------------------------------------------------------------------------------
@@ -365,8 +397,9 @@ Work in these phases. Each ends with a build that passes and a commit.
 2. File 5, the reader: the tests of the reader first, with a `FrameReader` whose `next_request`
    always gives `None`. Cases 1 to 9 fail on their assertions, except the cases that expect
    `None`. Then write the reader. The tests pass.
-3. File 5, `Writers`, `SocketServer::new`, `writers` and `serve`: the connection cases first,
-   with a `serve` that returns at once. The cases fail. Then write the code. The tests pass.
+3. File 5, `Writers`, `SocketServer::new`, `writers` and `serve`: the case of `Writers` and the
+   connection cases first, with a `send` that does nothing and a `serve` that returns at once.
+   The cases fail. Then write the code. The tests pass.
 4. File 5, `run` and the listener test. The test fails to compile without `run`; that is the
    expected failure.
 5. The check of the tests from the Verification Plan.
@@ -385,15 +418,13 @@ Add a section:
 tokio = { workspace = true, features = ["test-util"] }
 ```
 
-#### 2. `crates/hera-core/src/lock.rs` (Create)
+#### 2. `crates/hera-core/src/store.rs` (Modify)
 
-Move `locked` from `store.rs` here, unchanged, as `pub(crate) fn locked`. `store.rs` imports it.
-Add `mod lock;` to `lib.rs`.
+Make `locked` `pub(crate)`. Change its doc comment so that it does not speak of the store only.
 
 #### 3. `crates/hera-core/src/input.rs` (Modify)
 
-Add `#[derive(Debug, Clone, PartialEq)]` to `Input` and `MatrixInput`, so tests can compare
-values.
+Add `#[derive(Debug, PartialEq)]` to `Input` and `MatrixInput`, so tests can compare values.
 
 #### 4. `crates/hera-core/src/traits.rs` (Modify)
 
@@ -402,18 +433,23 @@ method that states the rules of the section "The trait".
 
 #### 5. `crates/hera-core/src/socket.rs` (Create)
 
-Contents, in this order: the constants `OUTBOUND_QUEUE`, `WRITE_TIMEOUT` (both `pub`) and the
-private `READ_CHUNK` = 8192 and `MAX_BUFFERED` = `MAX_FRAME + 32`; `ReadError`; `FrameReader`;
-`Writers`; `SocketServer`; the tests.
+Contents, in this order: the private constants `OUTBOUND_QUEUE` = 64, `WRITE_TIMEOUT` = 10
+seconds, `READ_CHUNK` = 8192 and `MAX_BUFFERED` = `MAX_FRAME + 32`; `ReadError`; `FrameReader`;
+`Writers`; `SocketServer`; the tests. The doc comments of `Writers` and `SocketServer` state the
+numbers.
 
 The loop of `serve`, as a sketch:
 
 ```rust
 let (mut rd, mut wr) = tokio::io::split(stream);
 let mut chunk = vec![0u8; READ_CHUNK];
+let mut deadline: Option<Instant> = None;      // set when the connection is closing
 let cause = 'conn: loop {
+    if deadline.is_none() && rx.is_closed() {
+        deadline = Some(Instant::now() + WRITE_TIMEOUT);
+    }
     tokio::select! {
-        read = rd.read(&mut chunk) => match read {
+        read = rd.read(&mut chunk), if deadline.is_none() => match read {
             Ok(0) => break Cause::Eof,
             Err(_) => break Cause::ReadFailed,
             Ok(n) => {
@@ -433,11 +469,14 @@ let cause = 'conn: loop {
         },
         frame = rx.recv() => match frame {
             None => break Cause::Closed,
-            Some(frame) => match timeout(WRITE_TIMEOUT, wr.write_all(&frame)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => break Cause::WriteFailed,
-                Err(_) => break Cause::WriteTimeout,
-            },
+            Some(frame) => {
+                let limit = deadline.unwrap_or_else(|| Instant::now() + WRITE_TIMEOUT);
+                match timeout_at(limit, wr.write_all(&frame)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => break Cause::WriteFailed,
+                    Err(_) => break Cause::WriteTimeout,
+                }
+            }
         },
     }
 };
@@ -457,9 +496,13 @@ Tests of the reader (plain `#[test]`):
    frame in front of it in the same piece is given first.
 7. Digits only: after `MAX_BUFFERED + 1` digits the answer is `TooLong`. Before that it is `None`.
 8. A frame of exactly `MAX_FRAME` bytes, given in pieces of 8192 bytes, gives its request.
-9. 2 MiB of line ends, in pieces, give `None` each time.
+9. 2 MiB of line ends, in pieces, give `None` each time, and a frame after them is read.
 10. Random pieces: 200 frames with random parameters are joined into one byte string and cut at
     random points (xorshift64, fixed seed). The requests equal the ones that went in.
+
+Test of `Writers` (plain `#[test]`): `register(1)`, then 64 calls of `send(1, …)`; the receiving
+end holds 64 frames. Call 65: the entry is gone, so the receiving end gives the 64 frames and
+then its end, and `is_closed()` is true.
 
 Tests of the connection (`#[tokio::test(start_paused = true)]`, on `tokio::io::duplex`). Each
 test waits for an input with a helper that fails after one hour of virtual time, so a fault shows
@@ -471,24 +514,26 @@ as a failed test and not as a test that hangs.
 2. Two clients get the numbers 1 and 2. A frame sent to 2 arrives at the second client only.
 3. Two `send` calls: the client reads the bytes of both frames, in order.
 4. `send`, `send`, `close`: the client reads both frames and then the end of the stream. Then
-   `PluginDisconnected`.
+   `PluginDisconnected`. A `hello` frame that the client wrote after the close gives no
+   `PluginRequest`.
 5. A client writes `x{}`: it reads the end of the stream; `PluginDisconnected`.
 6. `send` and `close` for a number that does not exist do nothing, and a second `close` does
    nothing.
-7. A client that never reads, on a duplex stream of 64 bytes: the test calls `send` with a frame
-   of 1 KiB until 64 frames are refused or taken, 66 calls in all. Then `PluginDisconnected`
-   arrives, and a further `send` does nothing.
+7. A client that reads slowly, on a duplex stream of 64 bytes: the test calls `send` three times
+   with a frame of 1 KiB, then `close`. The client reads 64 bytes each 9 seconds, so no single
+   write of 64 bytes would reach the limit. `PluginDisconnected` arrives at most
+   2 x `WRITE_TIMEOUT` of virtual time after the close.
 8. A client that never reads, one `send` of 1 KiB: `PluginDisconnected` arrives after the time
    limit. The test reads the virtual clock before and after: the difference is `WRITE_TIMEOUT`.
 9. The inbound channel is dropped by the test: `serve` returns.
 
-The listener test (`#[tokio::test]`, real loopback): bind `127.0.0.1:0`, start `run`, connect a
+The listener test (`#[tokio::test]`, real loopback, each wait within 10 seconds of real time): bind `127.0.0.1:0`, start `run`, connect a
 `TcpStream`, write a `hello` frame, expect `PluginConnected` and `PluginRequest`, call `send` and
 read the frame back, drop the client, expect `PluginDisconnected`.
 
 #### 6. `crates/hera-core/src/lib.rs` (Modify)
 
-Add `mod lock;` and `pub mod socket;` with a doc comment. Change the crate comment if it says the
+Add `pub mod socket;` with a doc comment. Change the crate comment if it says the
 socket server does not exist.
 
 #### 7. `crates/hera-core/src/README.md` (Modify)
@@ -516,17 +561,22 @@ Tick T10.
 #### 12. `docs/superpowers/plans/2026-06-26-hera-core.md` (Modify)
 
 A note under "Task 10" that this design replaces the shape in the plan, with a link. A note under
-"Task 12": the runtime uses the trait `PluginSocket` and not a shared map, and adds the fake.
+"Task 12": the runtime uses the trait `PluginSocket` and not a shared map, adds the fake, and
+gives the socket no frame larger than `MAX_FRAME` plus its size digits. In the coverage table at
+the end of the plan, the fake socket moves from task 10 to task 12.
 
 ### Verification Plan
 
 * **Compilation/Build**: `cargo build --all --all-features`
 * **Unit Tests**: `cargo test --all --all-features`.
-* **Check of the tests**: Do this once, by hand. Three changes, each undone before the next.
+* **Check of the tests**: Do this once, by hand. Four changes, each undone before the next.
   1. Remove the `TooLong` check from the reader. Reader case 7 must fail.
-  2. Replace the time limit of the write with a plain `write_all`. Connection cases 7 and 8 must
-     fail, by the one-hour limit of the helper.
-  3. In `Writers::send`, ignore a full queue and keep the connection. Connection case 7 must fail.
+  2. Replace the time limit of the write with a plain `write_all`. Connection case 8 must fail,
+     by the one-hour limit of the helper.
+  3. Remove the shared time limit of a closing connection (leave `deadline` at `None`).
+     Connection case 7 must fail, and case 4 must fail on its last line.
+  4. In `Writers::send`, ignore a full queue and keep the connection. The case of `Writers` must
+     fail.
 * **Static Analysis & Linting**: `cargo fmt --all -- --check`,
   `cargo clippy --all-targets --all-features -- -D warnings`,
   `RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc --no-deps --all-features`,
