@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/hera-proto", "crates/hera-core"]
+members = ["crates/hera-proto", "crates/hera-conn", "crates/hera-core"]
 
 [workspace.package]
 # The only source of truth for the version. See docs/versioning.md.
@@ -12,7 +12,7 @@ repository = "https://github.com/vetkat/hera-core"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(verus_only)'] }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
