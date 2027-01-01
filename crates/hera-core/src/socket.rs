@@ -4,6 +4,7 @@ use crate::store::locked;
 use crate::traits::PluginSocket;
 use hera_proto::frame::{frame_bounds, FrameError, MAX_SIZE_DIGITS};
 use hera_proto::message::Request;
+use socket2::{SockRef, TcpKeepalive};
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
@@ -11,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Semaphore};
 use tokio::time::{sleep_until, timeout, Instant};
 
@@ -33,6 +34,15 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most bytes of the payload of the first frame of a connection. The first frame is a
 /// `hello`: a token, a plugin id and a version.
 const MAX_FIRST_FRAME: usize = 4096;
+
+/// TCP keepalive: the time without traffic after which the system starts to probe the peer.
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
+
+/// TCP keepalive: the time between two probes.
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+
+/// TCP keepalive: the number of probes without an answer after which the connection ends.
+const KEEPALIVE_PROBES: u32 = 3;
 
 /// The most bytes that one read takes from a plugin.
 const READ_CHUNK: usize = 8192;
@@ -106,6 +116,26 @@ impl FrameReader {
                 Ok(None)
             }
         }
+    }
+}
+
+/// Turns on TCP keepalive for a plugin connection.
+///
+/// A plugin can be silent for days, so the core cannot end a connection for silence. But when
+/// the machine or the network of a plugin fails, no byte tells the core, and the dead connection
+/// would keep its plugin id for ever. With keepalive the system probes a connection that is
+/// silent for [`KEEPALIVE_IDLE`], and ends it after [`KEEPALIVE_PROBES`] probes without an
+/// answer: the read of the connection task then fails, at most about one minute after the peer
+/// is gone. A plugin needs to do nothing for this; its system answers the probes.
+///
+/// An error is logged and not returned: the connection works without keepalive.
+fn keep_alive(stream: &TcpStream) {
+    let keepalive = TcpKeepalive::new()
+        .with_time(KEEPALIVE_IDLE)
+        .with_interval(KEEPALIVE_INTERVAL)
+        .with_retries(KEEPALIVE_PROBES);
+    if let Err(error) = SockRef::from(stream).set_tcp_keepalive(&keepalive) {
+        tracing::warn!(%error, "cannot turn on keepalive for a plugin connection");
     }
 }
 
@@ -235,8 +265,12 @@ impl SocketServer {
     pub async fn run(self, listener: TcpListener) {
         // This function only joins the listener to the loop, so that the tests of the loop need
         // no real socket.
-        self.accept_loop(|| async { listener.accept().await.map(|(stream, _address)| stream) })
-            .await;
+        self.accept_loop(|| async {
+            let (stream, _address) = listener.accept().await?;
+            keep_alive(&stream);
+            Ok(stream)
+        })
+        .await;
     }
 
     /// The accept loop, over any source of connections. `accept` gives the next connection.
