@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Check that the version is the same everywhere it appears.
 #
-# The version in [workspace.package] of Cargo.toml is the only source of truth. CHANGELOG.md
-# must document it, each crate must inherit it, and a release tag must name it.
+# The version in [workspace.package] of Cargo.toml is the only source of truth. Each crate must
+# inherit it. CHANGELOG.md must not document a newer version. For a release tag, the tag must name
+# the version, and CHANGELOG.md must have a dated section for it and an empty Unreleased.
 #
-#   tools/check-version.sh            every commit
-#   tools/check-version.sh v0.1.0     a release tag
-#   tools/check-version.sh notes      print the release notes of the workspace version
+#   tools/check-version.sh                  every commit
+#   tools/check-version.sh v0.1.0           a release tag
+#   tools/check-version.sh notes [version]  print the release notes of a version; without the
+#                                           argument, of the workspace version. It fails when
+#                                           CHANGELOG.md has no section for it, or an empty one.
 #
 # The functions below take text and print text. Only main reads files. See docs/versioning.md.
 set -u
@@ -39,6 +42,18 @@ section_body() {
       while (n >= first && lines[n] == "") n--
       for (i = first; i <= n; i++) print lines[i]
     }'
+}
+
+# Prints the release notes of one version: the body of its section. Fails, with a message on
+# stderr, when the changelog text has no section for the version or the section is empty.
+notes() { # changelog text, version
+  local body
+  body="$(section_body "$1" "$2")"
+  if [ -z "$body" ]; then
+    echo "version check: CHANGELOG.md has no notes for $2" >&2
+    return 1
+  fi
+  printf '%s\n' "$body"
 }
 
 # The problems of one crate manifest: it must inherit the workspace version.
@@ -88,8 +103,8 @@ main() {
   version="$(workspace_version "$(cat "$root/Cargo.toml")")"
   log="$(cat "$root/CHANGELOG.md")"
   if [ "${1:-}" = "notes" ]; then
-    section_body "$log" "${2:-$version}"
-    return 0
+    notes "$log" "${2:-$version}"
+    return
   fi
   found="$(
     problems "$version" "$log" "${1:-}"
