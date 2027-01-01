@@ -1534,6 +1534,48 @@ mod tests {
         assert!(is_authed(&s, 1));
     }
 
+    // ---- The router uses the proved functions (docs/designs/proofs.md) ----
+
+    #[test]
+    fn a_command_with_rooms_is_sent_only_in_its_rooms_and_gives_no_refusal_outside() {
+        let mut s = state_with_token("secret");
+        s.rooms.insert("!other:hs".into());
+        authed(&mut s, 1);
+        let opts = json!({"admin_only": true, "rooms": ["!r:hs"]});
+        request(&mut s, 1, "command", vec![json!("deploy"), opts]);
+        s.admins.insert("@boss:hs".into());
+
+        // In its room, from an admin: the plugin gets the command.
+        let sent = decide(&mut s, msg("!r:hs", "@boss:hs", "!deploy"));
+        assert_eq!(sent.len(), 1);
+        assert_eq!(response(&sent[0])["event"], json!("COMMAND"));
+        // In its room, from another user: one refusal.
+        let denied = decide(&mut s, msg("!r:hs", "@stranger:hs", "!deploy"));
+        assert!(matches!(
+            denied.as_slice(),
+            [Action::Matrix(crate::action::MatrixAction::Message { .. })]
+        ));
+        // In another room: nothing, from an admin and from another user.
+        assert!(decide(&mut s, msg("!other:hs", "@boss:hs", "!deploy")).is_empty());
+        assert!(decide(&mut s, msg("!other:hs", "@stranger:hs", "!deploy")).is_empty());
+    }
+
+    #[test]
+    fn link_events_go_only_to_authenticated_connections() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        decide(&mut s, Input::PluginConnected(2));
+        for (input, name) in [
+            (MatrixInput::Connected, "CONNECT"),
+            (MatrixInput::Disconnected, "DISCONNECT"),
+        ] {
+            let actions = decide(&mut s, Input::Matrix(input));
+            assert_eq!(actions.len(), 1);
+            assert!(matches!(&actions[0], Action::ToPlugin(1, _)));
+            assert_eq!(response(&actions[0])["event"], json!(name));
+        }
+    }
+
     // ---- Every reachable state (docs/designs/proofs.md) ----
 
     /// The inputs of the walk below: each kind of input, for three connections, two plugin ids
