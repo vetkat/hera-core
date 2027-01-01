@@ -61,8 +61,9 @@ lists each rule and how it is checked; keep it true.
   expected number of harnesses in `.github/workflows/verify.yml` when you add one.
 - Check each new proof and each new rule of the state walk once with a wrong version of the code:
   it must fail.
-- Verus is not in use. A trial proved one rule of the router on `BTreeMap`; a design for it is
-  still to be written (see the Roadmap in `docs/verification.md`).
+- **The map of connections** → Verus, in the crate `hera-conn`. Change that map only through the
+  functions of `hera-conn`. A new step on the map goes into that crate with a proof. Do not use
+  `assume`, `admit` or `external_body` there.
 
 ## Definition of done (per task)
 

@@ -18,6 +18,9 @@
 //! events and the rule for link events. A test runs `decide` in each state that a fixed list of
 //! inputs can reach, and checks ten rules after each step. It is a test, not a proof.
 //!
+//! Verus proves the steps on the map of connections, in the crate `hera_conn`: connect,
+//! disconnect, the claim of a plugin id in `hello`, and the removal of closed connections.
+//!
 //! The `hera-proto` crate has the page with the list of each rule and how it is checked
 //! (`hera_proto::verification`), and a guide to the proof tools (`hera_proto::formal_methods`).
 //!

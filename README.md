@@ -12,8 +12,8 @@ Hera Matrix bot — core.
 **Project:** [ROADMAP.md](ROADMAP.md) lists the planned work, [CHANGELOG.md](CHANGELOG.md) the
 finished work, and [docs/versioning.md](docs/versioning.md) the version rules.
 
-The `verify` badge is the **Kani formal-verification** gate on the `hera-proto` framing codec and the
-safety rules of `hera-core`; each
+The `verify` badge is the formal-verification gate: Kani on the `hera-proto` framing codec and the
+safety rules of `hera-core`, and Verus on the connection steps of `hera-conn`. Each
 run renders a per-proof report on its Actions page. See [`docs/verification.md`](docs/verification.md).
 
 ## System Overview

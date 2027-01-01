@@ -44,6 +44,9 @@ An entry describes a change that a plugin author or an operator of the bot can s
 
 ### Changed
 
+- The core has a new crate, `hera-conn`, with the steps on the map of plugin connections. Verus
+  proves them. The build of the core now needs the crate `vstd` and five more crates of the
+  Verus project. Nothing changes for a plugin.
 - The plugin socket turns on TCP keepalive for each plugin connection. When the machine or the
   network of a plugin fails, the core ends the connection after about one minute, and the
   plugin id is free again. A plugin needs to do nothing for this.

@@ -240,8 +240,9 @@ pins Rust 1.100.1, gave this:
   `serde_json::Value` has no specifications, so the part of `decide` that reads a request
   stays outside a proof.
 
-* **Decision:** not in this design. Verus for the rules about the connections is the next step
-  after it, with a design of its own. The Kani proofs and the state walk stay.
+* **Decision:** not in this design. Verus for the rules about the connections has a design of
+  its own, [`verus-connections.md`](verus-connections.md), which finished the open proof. The
+  Kani proofs and the state walk stay.
 
 ### Alternative B: Rewrite the router on simple types, so that Kani can take all of `decide`
 
