@@ -157,6 +157,12 @@ and `DISCONNECT`.
   8 KiB; a size of more than 7 digits ends the connection (a rule of the codec); 256 frames can
   wait for the plugin,
   and one frame more closes the connection; the write of one frame has 10 seconds.
+- The limits for a peer that has not made a request: at most 64 connection tasks exist, and a
+  connection more is dropped when it arrives, with no word to the runtime; a connection ends
+  when it has given no complete request 10 seconds after its `PluginConnected`, and bytes that
+  arrive do not move that time; the payload of the first frame is at most 4096 bytes, however
+  the peer splits it. After the first request, a connection has no time limit and the size
+  limit is `MAX_FRAME`.
 - A close by the core, from `close` or from a full queue, drops the frames in the queue and the
   bytes that are read after it.
 - Bytes that are not a frame, and a payload that is not a request, end the connection with no
@@ -173,9 +179,14 @@ Known limits. The code does not check these:
   the router cannot report it.
 - `RouterState::config` must hold no secrets, because each authenticated plugin can read every
   entry. Only a doc comment says so.
-- Nothing limits the number of connections, and a connection that sends nothing stays open. A
-  peer without the token can send a frame of 1 MiB, which the core holds and parses
-  ([#31](https://github.com/vetkat/hera-core/issues/31)).
+- A peer without the token can hold all 64 places, 10 seconds each, and so keep plugins out.
+  The port must be on a network that only plugins reach.
+- The small size limit ends when the first request is read, not when the router accepts it. A
+  peer without the token can send a small request and a frame of 1 MiB behind it, before the
+  close of the router arrives.
+- A connection that said `hello` can be silent for ever. Nothing ends it.
+- A connection that waits to give `PluginConnected` to a full channel holds its place with no
+  time limit.
 - The queue of a connection is bounded in frames, not in bytes. Accepted: the frames come from
   the router, and the codec builds none larger than `MAX_FRAME` and its digits.
 - When the socket closes a connection whose queue is full, the router does not hear of it until
@@ -183,7 +194,7 @@ Known limits. The code does not check these:
 - A connection ends at once after a close, except that a write in progress can take 10 seconds
   and that the task can wait for the runtime to take requests. The last frames before a close can
   be lost.
-- The branch of `SocketServer::run` for an error of `accept` has no test.
+- `SocketServer::run`, which joins the TCP listener to the accept loop, has no test. The loop has.
 
 ## Side Effects
 

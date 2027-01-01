@@ -2,7 +2,7 @@ use crate::input::Input;
 use crate::state::ConnId;
 use crate::store::locked;
 use crate::traits::PluginSocket;
-use hera_proto::frame::{frame_bounds, FrameError};
+use hera_proto::frame::{frame_bounds, FrameError, MAX_SIZE_DIGITS};
 use hera_proto::message::Request;
 use std::collections::HashMap;
 use std::future::Future;
@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
-use tokio::time::timeout;
+use tokio::sync::{mpsc, Semaphore};
+use tokio::time::{sleep_until, timeout, Instant};
 
 /// The number of frames that can wait for one plugin. A frame more closes the connection.
 const OUTBOUND_QUEUE: usize = 256;
@@ -23,6 +23,16 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The wait after an error of `accept`.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+
+/// The most connections at one time. A connection more is dropped when it arrives.
+const MAX_CONNECTIONS: usize = 64;
+
+/// The time that a connection has for its first complete request. After that it ends.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The most bytes of the payload of the first frame of a connection. The first frame is a
+/// `hello`: a token, a plugin id and a version.
+const MAX_FIRST_FRAME: usize = 4096;
 
 /// The most bytes that one read takes from a plugin.
 const READ_CHUNK: usize = 8192;
@@ -36,6 +46,9 @@ enum ReadError {
     /// The payload of a frame is not a request.
     #[error("the payload is not a request")]
     Json,
+    /// The first frame of the connection is larger than [`MAX_FIRST_FRAME`].
+    #[error("the first frame is too large")]
+    FirstFrameTooLarge,
 }
 
 /// Turns the bytes of one connection into requests. It does no I/O.
@@ -43,6 +56,9 @@ enum ReadError {
 struct FrameReader {
     /// The bytes that arrived and are not used yet.
     buf: Vec<u8>,
+    /// The reader gave a request. Until then the frame that it reads is the first one of the
+    /// connection, which has its own, small size limit.
+    gave_request: bool,
 }
 
 impl FrameReader {
@@ -57,11 +73,15 @@ impl FrameReader {
     fn next_request(&mut self) -> Result<Option<Request>, ReadError> {
         match frame_bounds(&self.buf)? {
             Some((start, end)) => {
-                let request = self
+                if !self.gave_request && end - start > MAX_FIRST_FRAME {
+                    return Err(ReadError::FirstFrameTooLarge);
+                }
+                let request: Option<Request> = self
                     .buf
                     .get(start..end)
                     .and_then(|payload| serde_json::from_slice(payload).ok());
                 self.buf.drain(..end);
+                self.gave_request |= request.is_some();
                 request.map(Some).ok_or(ReadError::Json)
             }
             None => {
@@ -75,6 +95,14 @@ impl FrameReader {
                 self.buf.drain(..line_ends);
                 // What is left is the start of one frame. The decoder refuses a size of more
                 // than 7 digits, so a peer that sends digits without end is not waited for.
+                //
+                // A first frame of the largest size is complete within this many bytes. With
+                // more bytes and no complete frame, the first frame is too large, however the
+                // peer split it. The complete frame is checked above, so the answer is the same
+                // for each split.
+                if !self.gave_request && self.buf.len() > MAX_SIZE_DIGITS + MAX_FIRST_FRAME {
+                    return Err(ReadError::FirstFrameTooLarge);
+                }
                 Ok(None)
             }
         }
@@ -105,6 +133,9 @@ enum Cause {
     /// The inbound channel is closed.
     #[error("the runtime is gone")]
     RuntimeGone,
+    /// No complete request came within [`HELLO_TIMEOUT`].
+    #[error("no first request in time")]
+    NoFirstRequest,
 }
 
 /// The sending ends of the outbound queues, by connection.
@@ -170,6 +201,10 @@ impl PluginSocket for Writers {
 /// take yet; 256 frames can wait for the plugin; the write of one frame has 10 seconds. A
 /// connection that goes over a limit ends.
 ///
+/// The limits for a peer that has not made a request: at most 64 connections exist at one
+/// time, and one more is dropped when it arrives; the first complete request must come within
+/// 10 seconds; the payload of the first frame is at most 4096 bytes.
+///
 /// A copy of a server shares the numbers and the table of connections.
 #[derive(Debug, Clone)]
 pub struct SocketServer {
@@ -211,12 +246,36 @@ impl SocketServer {
         F: FnMut() -> Fut,
         Fut: Future<Output = io::Result<S>>,
     {
+        // One permit for each connection task. The loop takes it before it starts the task, and
+        // the task gives it back when it ends. So the number of tasks never passes the limit,
+        // also when many connections arrive at once.
+        let places = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let mut full = false;
         loop {
             match accept().await {
-                Ok(stream) => {
-                    let server = self.clone();
-                    tokio::spawn(async move { server.serve(stream).await });
-                }
+                Ok(stream) => match Arc::clone(&places).try_acquire_owned() {
+                    Ok(place) => {
+                        full = false;
+                        let server = self.clone();
+                        tokio::spawn(async move {
+                            server.serve(stream).await;
+                            drop(place);
+                        });
+                    }
+                    Err(_) => {
+                        // Dropping the stream closes it for the peer. The runtime hears nothing
+                        // of it. One log line for each time the limit is reached: a peer that
+                        // keeps connecting must not fill the log.
+                        drop(stream);
+                        if !full {
+                            tracing::warn!(
+                                limit = MAX_CONNECTIONS,
+                                "plugin connections are dropped: the limit is reached"
+                            );
+                        }
+                        full = true;
+                    }
+                },
                 Err(error) => {
                     tracing::warn!(%error, "cannot accept a plugin connection");
                     // Without file descriptors, `accept` fails at once each time. The wait keeps
@@ -266,6 +325,9 @@ impl SocketServer {
     {
         let mut reader = FrameReader::default();
         let mut chunk = vec![0u8; READ_CHUNK];
+        // One fixed point in time: bytes that arrive do not move it.
+        let first_request_by = Instant::now() + HELLO_TIMEOUT;
+        let mut gave_request = false;
         loop {
             // The task reads and writes in turn, never both at once. `select!` drops the future
             // of the read before it runs a branch, so a branch can use the stream. Both futures
@@ -285,6 +347,7 @@ impl SocketServer {
                     loop {
                         match reader.next_request() {
                             Ok(Some(request)) => {
+                                gave_request = true;
                                 // A full channel makes the task wait here. It then reads no
                                 // more, so the plugin cannot send faster than the runtime works.
                                 let input = Input::PluginRequest(id, request);
@@ -309,6 +372,9 @@ impl SocketServer {
                         Err(_) => return Cause::WriteTimeout,
                     }
                 }
+                () = sleep_until(first_request_by), if !gave_request => {
+                    return Cause::NoFirstRequest;
+                }
             }
         }
     }
@@ -322,7 +388,6 @@ mod tests {
     use serde_json::{json, Value};
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
     use tokio::task::JoinHandle;
-    use tokio::time::Instant;
 
     fn request(action: &str, params: Vec<Value>) -> Request {
         Request {
@@ -440,7 +505,10 @@ mod tests {
         assert_eq!(payload.len(), MAX_FRAME);
         let bytes = encode_frame(&payload).unwrap();
 
+        // The first frame of a connection has a small limit, so a `hello` goes first.
         let mut reader = FrameReader::default();
+        reader.extend(&frame(&hello()));
+        assert_eq!(reader.next_request(), Ok(Some(hello())));
         let mut requests = Vec::new();
         for piece in bytes.chunks(8192) {
             reader.extend(piece);
@@ -673,8 +741,11 @@ mod tests {
     async fn connection_ends_when_a_write_takes_too_long() {
         let (server, mut inbound) = server(16);
         // The plugin never reads, and the stream holds 64 bytes.
-        let (_client, _task) = connect(&server, 64);
+        let (mut client, _task) = connect(&server, 64);
         assert_eq!(input(&mut inbound).await, Input::PluginConnected(1));
+        // With its first request made, the connection has no other time limit than the write.
+        client.write_all(&frame(&hello())).await.unwrap();
+        assert_eq!(input(&mut inbound).await, Input::PluginRequest(1, hello()));
 
         let start = Instant::now();
         server.writers().send(1, vec![b'a'; 1024]);
@@ -819,5 +890,216 @@ mod tests {
             Some(Input::PluginConnected(1))
         );
         assert_eq!(started.elapsed(), ACCEPT_RETRY);
+    }
+
+    // ---- The limits for a peer without the token (docs/designs/protocol-hardening.md) ----
+
+    /// A request whose frame has a payload of exactly `size` bytes.
+    fn request_of(size: usize) -> Request {
+        // The payload is `{"do":"`, the action and `","params":[]}`.
+        let one = request("", vec![]);
+        let overhead = serde_json::to_string(&one).unwrap().len();
+        request(&"a".repeat(size - overhead), vec![])
+    }
+
+    /// Gives `bytes` to a new reader in pieces of `piece` bytes, and gives the first result that
+    /// is not "no complete frame yet".
+    fn read_in_pieces(bytes: &[u8], piece: usize) -> Result<Option<Request>, ReadError> {
+        let mut reader = FrameReader::default();
+        for part in bytes.chunks(piece) {
+            reader.extend(part);
+            match reader.next_request() {
+                Ok(None) => {}
+                other => return other,
+            }
+        }
+        Ok(None)
+    }
+
+    #[test]
+    fn reader_takes_a_first_frame_of_the_largest_size_however_it_is_split() {
+        let largest = request_of(MAX_FIRST_FRAME);
+        let bytes = frame(&largest);
+        assert_eq!(bytes.len(), MAX_FIRST_FRAME + 4);
+        for piece in [bytes.len(), 1, 7, 4096] {
+            assert_eq!(
+                read_in_pieces(&bytes, piece),
+                Ok(Some(largest.clone())),
+                "{piece}"
+            );
+        }
+    }
+
+    #[test]
+    fn reader_refuses_a_first_frame_that_is_too_large_however_it_is_split() {
+        let bytes = frame(&request_of(MAX_FIRST_FRAME + 1));
+        for piece in [bytes.len(), 1, 7, 4096] {
+            assert_eq!(
+                read_in_pieces(&bytes, piece),
+                Err(ReadError::FirstFrameTooLarge),
+                "{piece}"
+            );
+        }
+    }
+
+    #[test]
+    fn reader_refuses_a_large_first_frame_before_it_is_complete() {
+        // The size says 1 MiB. The reader does not wait for it.
+        let mut reader = FrameReader::default();
+        reader.extend(format!("{MAX_FRAME}{{").as_bytes());
+        assert_eq!(reader.next_request(), Ok(None));
+        reader.extend(&[b'a'; MAX_FIRST_FRAME]);
+        assert_eq!(reader.next_request(), Err(ReadError::FirstFrameTooLarge));
+    }
+
+    #[test]
+    fn reader_has_no_small_limit_after_the_first_request() {
+        let mut reader = FrameReader::default();
+        let large = request_of(5000);
+        let mut bytes = frame(&hello());
+        bytes.extend(frame(&large));
+        reader.extend(&bytes);
+        assert_eq!(drain(&mut reader), Ok(vec![hello(), large]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_ends_for_a_first_frame_that_is_too_large() {
+        let (server, mut inbound) = server(16);
+        let (mut client, task) = connect(&server, BUFFER);
+        assert_eq!(input(&mut inbound).await, Input::PluginConnected(1));
+        let bytes = frame(&request_of(MAX_FIRST_FRAME + 1));
+        client.write_all(&bytes).await.unwrap();
+        assert_eq!(input(&mut inbound).await, Input::PluginDisconnected(1));
+        assert_nothing_more(task, &mut inbound).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_without_a_first_request_ends_after_the_time_limit() {
+        let (server, mut inbound) = server(16);
+        let (mut client, task) = connect(&server, BUFFER);
+        assert_eq!(input(&mut inbound).await, Input::PluginConnected(1));
+
+        let start = Instant::now();
+        let early = tokio::time::timeout(Duration::from_secs(9), inbound.recv()).await;
+        assert!(early.is_err(), "{early:?}");
+        assert_eq!(input(&mut inbound).await, Input::PluginDisconnected(1));
+        assert_eq!(start.elapsed(), HELLO_TIMEOUT);
+        assert_eq!(read_to_end(&mut client).await, b"");
+        assert_nothing_more(task, &mut inbound).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_has_no_time_limit_after_its_first_request() {
+        let (server, mut inbound) = server(16);
+        let (mut client, _task) = connect(&server, BUFFER);
+        assert_eq!(input(&mut inbound).await, Input::PluginConnected(1));
+        client.write_all(&frame(&hello())).await.unwrap();
+        assert_eq!(input(&mut inbound).await, Input::PluginRequest(1, hello()));
+
+        // Two hours: more than the hour of the helper `within`.
+        let quiet = tokio::time::timeout(Duration::from_secs(7200), inbound.recv()).await;
+        assert!(quiet.is_err(), "{quiet:?}");
+        let second = request("rooms", vec![]);
+        client.write_all(&frame(&second)).await.unwrap();
+        assert_eq!(input(&mut inbound).await, Input::PluginRequest(1, second));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_time_limit_does_not_start_again_when_bytes_arrive() {
+        let (server, mut inbound) = server(16);
+        let (mut client, _task) = connect(&server, BUFFER);
+        assert_eq!(input(&mut inbound).await, Input::PluginConnected(1));
+
+        let start = Instant::now();
+        // One byte of a valid frame each 3 seconds. The frame is complete after two minutes.
+        let bytes = frame(&hello());
+        tokio::spawn(async move {
+            for byte in bytes {
+                if client.write_all(&[byte]).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        });
+        assert_eq!(input(&mut inbound).await, Input::PluginDisconnected(1));
+        assert_eq!(start.elapsed(), HELLO_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accept_loop_drops_a_connection_over_the_limit() {
+        let (server, mut inbound) = server(4 * MAX_CONNECTIONS);
+        let (give, source) = mpsc::channel(2 * MAX_CONNECTIONS);
+        tokio::spawn(server.accept_loop(accepts(source)));
+
+        // One connection more than the limit, with no wait between them.
+        let mut clients = Vec::new();
+        for _ in 0..=MAX_CONNECTIONS {
+            let (client, theirs) = tokio::io::duplex(1024);
+            give.send(Ok(theirs)).await.unwrap();
+            clients.push(client);
+        }
+        // No connection sends a request, so each one that was accepted ends at the time limit.
+        let mut connected = 0;
+        let mut disconnected = 0;
+        while let Ok(Some(one)) =
+            tokio::time::timeout(HELLO_TIMEOUT + Duration::from_secs(1), inbound.recv()).await
+        {
+            match one {
+                Input::PluginConnected(_) => connected += 1,
+                Input::PluginDisconnected(_) => disconnected += 1,
+                other => assert_eq!(other, Input::PluginConnected(0)),
+            }
+        }
+        assert_eq!(
+            (connected, disconnected),
+            (MAX_CONNECTIONS, MAX_CONNECTIONS)
+        );
+        // The last one was dropped at once: the runtime never heard of it.
+        let mut last = clients.pop().unwrap();
+        assert_eq!(read_to_end(&mut last).await, b"");
+
+        // A place is free again.
+        let (_client, theirs) = tokio::io::duplex(1024);
+        give.send(Ok(theirs)).await.unwrap();
+        assert!(matches!(
+            input(&mut inbound).await,
+            Input::PluginConnected(_)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accept_loop_counts_a_connection_until_its_task_ends() {
+        let (server, mut inbound) = server(4 * MAX_CONNECTIONS);
+        let (give, source) = mpsc::channel(2 * MAX_CONNECTIONS);
+        tokio::spawn(server.accept_loop(accepts(source)));
+
+        // The limit is reached by plugins that said hello, so no time limit frees a place.
+        let mut clients = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            let (mut client, theirs) = tokio::io::duplex(1024);
+            give.send(Ok(theirs)).await.unwrap();
+            client.write_all(&frame(&hello())).await.unwrap();
+            clients.push(client);
+        }
+        for _ in 0..2 * MAX_CONNECTIONS {
+            input(&mut inbound).await;
+        }
+        let (mut refused, theirs) = tokio::io::duplex(1024);
+        give.send(Ok(theirs)).await.unwrap();
+        assert_eq!(read_to_end(&mut refused).await, b"");
+        assert_eq!(inbound.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+
+        // One plugin goes, and the next connection is accepted.
+        clients.pop();
+        assert!(matches!(
+            input(&mut inbound).await,
+            Input::PluginDisconnected(_)
+        ));
+        let (_client, theirs) = tokio::io::duplex(1024);
+        give.send(Ok(theirs)).await.unwrap();
+        assert!(matches!(
+            input(&mut inbound).await,
+            Input::PluginConnected(_)
+        ));
     }
 }

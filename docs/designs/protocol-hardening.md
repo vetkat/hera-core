@@ -1,7 +1,7 @@
 # Protocol hardening (issues #23, #24, #31, #32)
 
 * **Author:** Vetkat, drafted by Claude
-* **Status:** In Review
+* **Status:** Accepted
 * **Date:** 2027-01-01
 
 --------------------------------------------------------------------------------

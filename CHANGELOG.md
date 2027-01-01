@@ -37,6 +37,10 @@ An entry describes a change that a plugin author or an operator of the bot can s
 
 ### Changed
 
+- The plugin socket has limits for a peer that has not made a request
+  ([design](docs/designs/protocol-hardening.md)). A plugin must send its `hello` within
+  10 seconds after it connects, and the `hello` frame can have a payload of at most 4096 bytes.
+  The core keeps at most 64 plugin connections and drops one more when it arrives.
 - `hera-proto`: `encode_frame` returns a `Result`. It refuses an empty text, a text that does
   not start with `{` and a text of more than 1 MiB, so it builds no frame that the decoder
   refuses. `encode_response` and `encode_event` return the new error type `EncodeError`
