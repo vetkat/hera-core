@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -17,6 +18,9 @@ const OUTBOUND_QUEUE: usize = 256;
 
 /// The time that the write of one frame can take. After that the connection ends.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The wait after an error of `accept`.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
 /// The most bytes that one read takes from a plugin.
 const READ_CHUNK: usize = 8192;
@@ -146,7 +150,10 @@ impl PluginSocket for Writers {
                 // The plugin does not take its frames. Waiting would stop the runtime, and
                 // dropping one frame would leave a hole in the stream, so the connection goes.
                 table.remove(&conn);
-                tracing::warn!(conn, "the queue of the plugin is full; closing the connection");
+                tracing::warn!(
+                    conn,
+                    "the queue of the plugin is full; closing the connection"
+                );
             }
             // The task of the connection has ended and removes the entry itself.
             Err(mpsc::error::TrySendError::Closed(_)) => {}
@@ -187,6 +194,27 @@ impl SocketServer {
     /// Gives the table of connections, for the runtime.
     pub fn writers(&self) -> Writers {
         self.writers.clone()
+    }
+
+    /// Accepts connections on `listener`, for ever, and starts one task for each.
+    ///
+    /// An error of `accept` is about one connection, or about a lack of file descriptors. It is
+    /// logged, and the loop goes on after a short wait. No error ends the server.
+    pub async fn run(self, listener: TcpListener) {
+        loop {
+            match listener.accept().await {
+                Ok((stream, _address)) => {
+                    let server = self.clone();
+                    tokio::spawn(async move { server.serve(stream).await });
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "cannot accept a plugin connection");
+                    // Without file descriptors, `accept` fails at once each time. The wait keeps
+                    // the loop from using a full processor core.
+                    tokio::time::sleep(ACCEPT_RETRY).await;
+                }
+            }
+        }
     }
 
     /// Handles one connection until it ends.
@@ -641,7 +669,10 @@ mod tests {
         assert_eq!(input(&mut inbound).await, Input::PluginDisconnected(1));
         let waited = start.elapsed();
         assert!(waited >= WRITE_TIMEOUT, "{waited:?}");
-        assert!(waited < WRITE_TIMEOUT + Duration::from_secs(1), "{waited:?}");
+        assert!(
+            waited < WRITE_TIMEOUT + Duration::from_secs(1),
+            "{waited:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -689,5 +720,42 @@ mod tests {
         assert_eq!(start.elapsed(), Duration::ZERO);
         assert_nothing_more(task, &mut inbound).await;
         assert!(locked(&server.writers().table).is_empty());
+    }
+
+    /// The one test on a real listener: it uses the loopback interface and the real clock. Each
+    /// wait has a limit of 10 seconds, which is a limit of the test and not `WRITE_TIMEOUT`.
+    #[tokio::test]
+    async fn listener_accepts_a_plugin() {
+        async fn soon<T>(future: impl Future<Output = T>) -> T {
+            tokio::time::timeout(Duration::from_secs(10), future)
+                .await
+                .unwrap()
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (server, mut inbound) = server(16);
+        let writers = server.writers();
+        tokio::spawn(server.run(listener));
+
+        let mut client = soon(tokio::net::TcpStream::connect(address)).await.unwrap();
+        assert_eq!(soon(inbound.recv()).await, Some(Input::PluginConnected(1)));
+
+        soon(client.write_all(&frame(&hello()))).await.unwrap();
+        assert_eq!(
+            soon(inbound.recv()).await,
+            Some(Input::PluginRequest(1, hello()))
+        );
+
+        writers.send(1, b"answer".to_vec());
+        let mut bytes = [0u8; 6];
+        soon(client.read_exact(&mut bytes)).await.unwrap();
+        assert_eq!(&bytes, b"answer");
+
+        drop(client);
+        assert_eq!(
+            soon(inbound.recv()).await,
+            Some(Input::PluginDisconnected(1))
+        );
     }
 }
