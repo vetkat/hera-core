@@ -1,7 +1,7 @@
 use crate::state::ConnId;
 
 /// An event fed into the router's [`crate::router::decide`] function.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Input {
     /// A plugin opened a connection.
     PluginConnected(ConnId),
@@ -14,7 +14,7 @@ pub enum Input {
 }
 
 /// A Matrix-originated event delivered to the router.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum MatrixInput {
     /// A message was posted in a room.
     Message {

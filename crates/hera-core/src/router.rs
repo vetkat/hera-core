@@ -1386,4 +1386,150 @@ mod tests {
         assert!(a.is_empty());
         assert!(is_authed(&s, 1));
     }
+
+    // ---- Every reachable state (docs/designs/proofs.md) ----
+
+    /// The inputs of the walk below: each kind of input, for three connections, two plugin ids
+    /// and a right and a wrong token.
+    fn alphabet() -> Vec<Input> {
+        let mut inputs = Vec::new();
+        for id in 1..=3 {
+            inputs.push(Input::PluginConnected(id));
+            inputs.push(Input::PluginDisconnected(id));
+            for token in ["secret", "WRONG"] {
+                for plugin in ["a", "b", "a.b", ""] {
+                    let params = vec![json!(token), json!(plugin), json!("0.1")];
+                    inputs.push(Input::PluginRequest(id, req("hello", params)));
+                }
+            }
+            let requests = [
+                ("rooms", vec![]),
+                ("subscribe", vec![json!("MESSAGE")]),
+                ("command", vec![json!("go"), json!({"admin_only": true})]),
+                ("message", vec![json!("!r:hs"), json!("hi")]),
+                ("members", vec![json!("!r:hs")]),
+                ("property", vec![json!("get"), json!("k")]),
+                ("property", vec![json!("set"), json!("b.k"), json!(1)]),
+                ("property", vec![json!("keys")]),
+            ];
+            for (action, params) in requests {
+                inputs.push(Input::PluginRequest(id, req(action, params)));
+            }
+        }
+        inputs.push(msg("!r:hs", "@boss:hs", "!go"));
+        inputs.push(msg("!r:hs", "@user:hs", "!go"));
+        inputs.push(Input::Matrix(MatrixInput::Connected));
+        inputs
+    }
+
+    /// The JSON of each frame in `actions` for a plugin, with the connection.
+    fn frames(actions: &[Action]) -> Vec<(u64, serde_json::Value)> {
+        actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::ToPlugin(id, _) => Some((*id, response(action))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The safety rules that must hold for one step from `before` with `input` to `after`.
+    fn check_step(before: &RouterState, input: &Input, actions: &[Action], after: &RouterState) {
+        let context = format!("{input:?} from {:?}", before.connections);
+        // A connection that the router asks to close is forgotten.
+        for action in actions {
+            if let Action::CloseConnection(id) = action {
+                assert!(!after.connections.contains_key(id), "{context}");
+            }
+        }
+        // A connection is authenticated exactly when it has a plugin id, and no two
+        // connections have the same one.
+        let mut ids = std::collections::BTreeSet::new();
+        for conn in after.connections.values() {
+            assert_eq!(conn.authed, conn.plugin_id.is_some(), "{context}");
+            if let Some(plugin_id) = &conn.plugin_id {
+                assert!(
+                    !plugin_id.is_empty() && !plugin_id.contains('.'),
+                    "{context}"
+                );
+                assert!(ids.insert(plugin_id.clone()), "{context}");
+            }
+        }
+        // A frame goes only to a connection that is authenticated.
+        for (id, _) in frames(actions) {
+            assert!(is_authed(after, id), "{context}");
+        }
+        // A property key is in the namespace of the plugin of the connection.
+        for action in actions {
+            if let Action::Property { conn, op, .. } = action {
+                let plugin_id = before.connections[conn].plugin_id.clone().unwrap();
+                let key = match op {
+                    PropertyOp::Get { key }
+                    | PropertyOp::Delete { key }
+                    | PropertyOp::Set { key, .. } => key,
+                    PropertyOp::Keys { prefix } => prefix,
+                };
+                assert!(key.starts_with(&format!("{plugin_id}.")), "{context}");
+            }
+        }
+        // A request of a connection that is not authenticated has no effect outside that
+        // connection.
+        if let Input::PluginRequest(id, _) = input {
+            if !is_authed(before, *id) {
+                for action in actions {
+                    assert!(
+                        matches!(action, Action::ToPlugin(to, _) | Action::CloseConnection(to) if to == id),
+                        "{context}"
+                    );
+                }
+            }
+        }
+        // The command is `admin_only`: it reaches no plugin when the sender is not an admin.
+        if let Input::Matrix(MatrixInput::Message { sender, .. }) = input {
+            if sender != "@boss:hs" {
+                for (_, frame) in frames(actions) {
+                    assert_ne!(frame["event"], json!("COMMAND"), "{context}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_safety_rules_hold_in_every_reachable_state() {
+        let mut start = state_with_token("secret");
+        start.admins.insert("@boss:hs".into());
+        let inputs = alphabet();
+
+        // A walk over each state that any list of inputs can reach. `decide` is pure, so two
+        // states with the same connections behave the same, and the walk ends.
+        let mut seen = std::collections::BTreeSet::new();
+        let mut todo = vec![start];
+        let mut commands_sent = 0;
+        while let Some(state) = todo.pop() {
+            if !seen.insert(format!("{:?}", state.connections)) {
+                continue;
+            }
+            for input in &inputs {
+                let mut after = state.clone();
+                let actions = decide(&mut after, input.clone());
+                check_step(&state, input, &actions, &after);
+                commands_sent += frames(&actions)
+                    .iter()
+                    .filter(|(_, frame)| frame["event"] == json!("COMMAND"))
+                    .count();
+                todo.push(after);
+            }
+        }
+
+        // The walk is not empty by mistake: it found the states that the rules are about.
+        let both = seen.iter().any(|state| {
+            state.contains(r#"plugin_id: Some("a")"#) && state.contains(r#"plugin_id: Some("b")"#)
+        });
+        assert!(both, "no state has both plugins");
+        assert!(commands_sent > 0, "no command reached a plugin");
+        // A connection is absent, not authenticated, or authenticated as `a` or `b` with or
+        // without a subscription and a command: 10 cases. Three connections, with each plugin
+        // id at most once: 8 states with no plugin, 96 with one and 192 with both.
+        assert_eq!(seen.len(), 296);
+    }
 }

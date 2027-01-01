@@ -2,7 +2,7 @@
 
 * **Author:** Vetkat, drafted by Claude
 * **Status:** In Review
-* **Date:** 2027-01-02
+* **Date:** 2027-01-01
 
 --------------------------------------------------------------------------------
 
@@ -14,7 +14,7 @@ the router (`router.rs`), the plugin socket (`socket.rs`) and the Matrix transpo
 
 Today only the codec has machine-checked proofs: eleven Kani harnesses. Kani is a model checker
 for Rust. A harness is a small function that gives the code inputs of any value, within a bound,
-and states what must hold; Kani checks each possible input. The maintainer asked on 2027-01-02
+and states what must hold; Kani checks each possible input. The maintainer asked on 2027-01-01
 that each relevant part has a formal proof, with Verus or Kani. This design says which rules get
 a proof, how, and which do not, with the reason.
 
@@ -35,7 +35,7 @@ leaves the tool open. This design decides the tool and widens the scope.
 
 1. The rules of the router, the socket and the transport have unit tests and mutation checks,
    and no proof. A test checks the inputs that its author thought of.
-2. The router cannot be given to Kani as it is. A trial on 2027-01-02 gave `decide_property` one
+2. The router cannot be given to Kani as it is. A trial on 2027-01-01 gave `decide_property` one
    plugin and a key of one character; the solver did not finish in 12 minutes. The router works
    on `String`, `BTreeMap` and `serde_json::Value`, and `docs/verification.md` already records
    that such code does not converge.
@@ -86,7 +86,7 @@ each input within the bound. Unit tests show that the wrapper uses it. So a proo
 is right for each input", and a test says "the router applies the rule". Both are needed, and
 `docs/verification.md` says which is which.
 
-A trial on 2027-01-02 ran four such proofs (P1 in a weaker form, P2, P7, P8) in the Kani image
+A trial on 2027-01-01 ran four such proofs (P1 in a weaker form, P2, P7, P8) in the Kani image
 of CI, with `hera-core` built with `matrix-sdk`: all four passed, the longest in 82 seconds. So
 Kani builds the crate with the SDK, and no feature switch is needed.
 
