@@ -519,10 +519,10 @@ as a failed test and not as a test that hangs.
 5. A client writes `x{}`: it reads the end of the stream; `PluginDisconnected`.
 6. `send` and `close` for a number that does not exist do nothing, and a second `close` does
    nothing.
-7. A client that reads slowly, on a duplex stream of 64 bytes: the test calls `send` three times
-   with a frame of 1 KiB, then `close`. The client reads 64 bytes each 9 seconds, so no single
-   write of 64 bytes would reach the limit. `PluginDisconnected` arrives at most
-   2 x `WRITE_TIMEOUT` of virtual time after the close.
+7. A client that reads slowly, on a duplex stream of 64 bytes: the test calls `send` five times
+   with a frame of 64 bytes, then `close`. The client reads 64 bytes each 9 seconds, so each
+   write alone stays under the limit, and all five would take 36 seconds. `PluginDisconnected`
+   arrives at most 2 x `WRITE_TIMEOUT` of virtual time after the close.
 8. A client that never reads, one `send` of 1 KiB: `PluginDisconnected` arrives after the time
    limit. The test reads the virtual clock before and after: the difference is `WRITE_TIMEOUT`.
 9. The inbound channel is dropped by the test: `serve` returns.
