@@ -324,7 +324,7 @@ The pull requests add these notes to the plan, under the heading of each task:
   Open Questions.
 * **R1 can lock a plugin out.** The core holds a dead connection until it sees its end. That is
   at once when the plugin process ends, and can be long when its machine or network fails: no
-  time limit ends a silent connection that is authenticated. *Mitigation*: since 2027-01-02 the
+  time limit ends a silent connection that is authenticated. *Mitigation*: since 2027-01-01 the
   socket turns on TCP keepalive (30 seconds, then 3 probes 10 seconds apart), so the system
   ends a connection to a dead machine after about one minute. Future Improvements has the
   time limit of the protocol for the cases that keepalive does not see.

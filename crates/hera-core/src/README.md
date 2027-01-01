@@ -268,7 +268,7 @@ Known limits. The code does not check these:
   be lost.
 - `SocketServer::run`, which joins the TCP listener to the accept loop and turns on keepalive,
   has no test: the tests use no real socket. The loop has tests. The keepalive settings were
-  read back from a real socket by hand on 2027-01-02.
+  read back from a real socket by hand on 2027-01-01.
 
 ## Side Effects
 
