@@ -27,7 +27,7 @@ This is T11, task 11 of the [implementation plan](../superpowers/plans/2026-06-2
 T12. T14 is the ping plugin and the test of the full loop. T15 is the machine-checked proofs of
 the router. T16 is the deployment and the manual test against a real homeserver: the bot runs as
 one container in Kubernetes, which starts it again when the process ends. The data of the bot is
-on a volume, and its password and keys are in a Kubernetes Secret.
+on a volume, and its access token and keys are in a Kubernetes Secret.
 
 ### Terms
 
@@ -77,7 +77,8 @@ points open.
    edits the message.
 3. **The device.** A login with a password and no device id makes a new device each time. The
    other clients encrypt for a device, not for an account, so the bot must be the same device
-   after each restart.
+   after each restart. The maintainer does not want the password of the account in the
+   configuration of the bot.
 4. **Tests.** The project rule says that tests never use the real network. No homeserver exists
    in CI. So CI cannot test the code that talks to a homeserver. This design calls that code the
    real path, and puts as many rules as possible outside it.
@@ -119,10 +120,6 @@ points open.
 
 ## Open Questions
 
-* **Is a password in the configuration acceptable?** The bot logs in at each start (see "The
-  real client"), so it needs the password each time. The other choice is an access token in the
-  configuration, made once by hand (Alternative B). This design follows the plan until the
-  maintainer says otherwise.
 * **Is two minutes the right value of `MAX_AGE`?** A larger value runs more old commands after a
   network fault. A smaller value loses more commands during a restart.
 
@@ -174,8 +171,8 @@ points open.
 * **Given**: a test of T12 with a `FakeMatrix`.
 * **When**: the test calls `send(a)` and `members(room)` on the fake, as the runtime will.
 * **Then**: the fake holds `a` in its list, and gives the members that the test set. A test can
-  also make the fake fail, and make it wait.
-* **Covered by**: fake cases 1 to 4.
+  also make the fake fail.
+* **Covered by**: fake cases 1 to 3.
 
 ### Tests outside the CUJs
 
@@ -211,32 +208,48 @@ pub trait MatrixTransport: Send + Sync {
   id that is not valid, when the bot is not joined to the room, when the homeserver refuses the
   event, and when the homeserver does not answer in `SEND_TIMEOUT` (30 seconds). After that last
   error the result is not known: the event can still reach the room. The caller logs the error.
-  The error does not stop the bot.
+  The error does not stop the bot. `SEND_TIMEOUT` is the limit for the whole call, with the
+  tries of the SDK inside it.
 * `members` gives the Matrix ids of the users who are joined to the room, in no fixed order. It
   can ask the homeserver, with the same time limit. It returns an error for a room id that is
   not valid, and for a room that the bot is not joined to.
+
+Both calls can take up to `SEND_TIMEOUT`. A caller that must go on with other work in that time
+must not wait for them in its main loop. This is a rule for the runtime; T12 chooses how.
 
 The plan also has `joined_rooms`. No action of the router needs it: the router answers the
 plugin request `rooms` from its own state. So the trait does not have it.
 
 ### Versions
 
-* `matrix-sdk` = `0.21` (any 0.21.x; `Cargo.lock` holds the exact version, 0.21.0), with
+* `matrix-sdk` = `0.21`, in the form of the other dependencies of the workspace: any 0.21.x,
+  with the exact version (0.21.0) in `Cargo.lock`, which is in the repository. It has
   `default-features = false` and the features `e2e-encryption`, `sqlite` and `rustls-aws-lc-rs`.
   The last one selects a TLS library that is built from C source, so the image needs no OpenSSL,
-  and the build stage needs a C compiler.
+  and the build stage needs a C compiler. On some targets that library also needs `cmake`; T16
+  checks this for the image.
 * `rusqlite` moves from `0.32` to `0.43`, still with `bundled`. The property store uses only
   `open`, `execute`, `prepare` and `query`; its tests run unchanged.
 * `Cargo.lock` grows from 63 to 414 packages. See Risks.
 
 The author compiled a prototype with the calls of the SDK that this design names, against these
 versions and with the Rust version of the workspace (1.101). The repository does not contain the
-prototype. The calls:
+prototype.
+
+The author also ran the device part of the prototype once, by hand, against a Synapse homeserver
+in a container on the same machine (2027-01-01). One login with `curl` and a fixed device id gave
+an access token. A bot built from the calls below ran twice with that token and the same SDK
+store. Both runs had the same device id and the same device key. A second user sent messages to
+an encrypted room the whole time. The second run decrypted the messages that were sent while the
+bot was stopped, and the second user saw one device of the bot. This is not a test of the suite.
+
+The calls:
 
 | Step | Call |
 | --- | --- |
 | Build the SDK client | `Client::builder().homeserver_url(..).sqlite_store(dir, Some(passphrase)).request_config(RequestConfig::short_retry()).build()` |
-| Log in | `client.matrix_auth().login_username(user, password).device_id(..).initial_device_display_name("hera").send()` |
+| Restore the session | `client.restore_session(MatrixSession { meta: SessionMeta { user_id, device_id }, tokens: SessionTokens { access_token, refresh_token: None } })` |
+| Check the token | `client.whoami()` |
 | Own id | `client.user_id()` |
 | Wait for the setup of encryption | `client.encryption().wait_for_e2ee_initialization_tasks()` |
 | Has the cross-signing keys | `client.encryption().cross_signing_status()`, then `is_complete()` |
@@ -328,9 +341,9 @@ An id that is not valid gives an error and no request.
 ```rust
 pub struct MatrixConfig {
     pub homeserver_url: String,
-    pub user: String,
-    pub password: String,
+    pub user_id: String,
     pub device_id: String,
+    pub access_token: String,
     pub store_dir: PathBuf,
     pub store_passphrase: String,
     pub recovery_key: Option<String>,
@@ -344,31 +357,40 @@ impl MatrixClient {
 }
 ```
 
-`MatrixConfig` has a hand-written `Debug` that shows no password, passphrase or key. `user` is
-the full Matrix id (`@hera:example.org`) or its local part. The SDK accepts both.
+`MatrixConfig` has a hand-written `Debug` that shows no access token, passphrase or key.
+`user_id` is the full Matrix id (`@hera:example.org`).
+
+The operator logs in once, by hand, with the password of the account and a device id of the
+operator's choice (runbook of T16, one request with `curl`). The homeserver gives an access
+token. The user id, the device id and the access token go into the configuration. The bot never
+has the password.
 
 `connect` does these steps:
 
 1. Build the SDK client with the homeserver URL and the SDK store in `store_dir`, encrypted with
    the passphrase. The SDK client tries a failed request three more times.
-2. Log in with the user name, the password and the device id of the configuration, with the
-   device name `hera`. The bot logs in at each start. The SDK store holds the keys of the device,
-   so the bot is the same device after each restart. At the first start the device does not
-   exist, and the login makes it with that id. The bot keeps no access token on disk.
-3. If a recovery key is configured: wait until the SDK has finished the setup of encryption. If
+2. Restore the session from the user id, the device id and the access token. This makes no
+   request. At the first start the SDK makes the encryption keys of the device and keeps them in
+   the SDK store. At each later start it finds them there, so the bot is the same device.
+3. Ask the homeserver who the token belongs to. This is the check of the access token.
+4. If a recovery key is configured: wait until the SDK has finished the setup of encryption. If
    the device does not have the cross-signing keys, use the recovery key. The device then has
    the cross-signing keys and signs itself, so other users see it as verified. The use of the
    recovery key can report an error after it gave the keys, for example when the key backup of
    the account is not in order. So `connect` checks again. If the device now has the
    cross-signing keys, `connect` logs the error at `warn` and goes on. If not, `connect` returns
-   the error.
+   the error. After the first start that verified the device, the operator can remove the
+   recovery key from the Secret.
 
-`connect` returns the error of any step, and the bot does not start. Three cases are a wrong
-password, a wrong recovery key, and an SDK store that belongs to another device id. The SDK
-refuses such a store after the login. `connect` then adds the configured device id to the error.
-The operator sets the old device id again, or removes the SDK store and verifies the new device
-(runbook of T16). Each failed start of this kind leaves a device on the homeserver, which the
-operator removes.
+`connect` returns the error of any step, and the bot does not start. Kubernetes then starts the
+bot again, and the error repeats in the log until the operator acts. The cases:
+
+| Case | Step that fails | What the operator does |
+| --- | --- | --- |
+| A wrong store passphrase | 1 | Set the right passphrase. |
+| An SDK store that belongs to another device id or user id | 2 | Set the old ids again, or remove the SDK store and verify the device again. |
+| An access token that the homeserver refuses | 3 | Log in by hand again, with the same device id, and set the new token. |
+| A wrong recovery key | 4 | Set the right key. |
 
 `MatrixClient` implements `MatrixTransport`. `send` calls `outgoing`, looks up the room, checks
 that the bot is joined to it, and calls `Room::send` or `Room::redact` of the SDK under
@@ -382,60 +404,50 @@ The runtime calls `run_sync` once. `run_sync` does these steps:
 
 1. Read the Matrix id of the bot from the SDK client, for the `own` argument of the pure
    functions.
-2. Send `MatrixInput::Connected`: the login worked, so the link is up, and `was_up` starts as
-   true. This input is in the channel before any other.
+2. Send `MatrixInput::Connected`: `connect` reached the homeserver, so the link is up, and
+   `was_up` starts as true. This input is in the channel before any other Matrix input.
 3. Register four handlers. Three are for messages, reactions and redactions. Each of these reads
-   the clock, calls its pure function and sends the input, if there is one. The fourth is for an
+   the clock, calls its pure function and sends the input, if there is one. A handler ignores a
+   closed channel. The fourth is for an
    encrypted event that the SDK could not decrypt. If the event is current, it writes a log line
    at `warn` with the room and the event id. It sends no input.
 4. Run the sync loop of the SDK. The SDK calls a function, the callback, after each sync. The
    handlers run while the SDK processes a sync, so the inputs of a sync come before the callback
-   of that sync. The callback does four things in this order:
-   * If the inbound channel is closed, it stops the sync loop, and `run_sync` returns `Ok`.
+   of that sync. The callback does three things in this order:
    * It calls `link_input` with the result of the sync and sends the input, if there is one.
      After the first sync that works, it logs the ids of the joined rooms once, at `info`, so an
      operator can see that a room is missing from the list.
    * If the sync failed because the homeserver refuses the access token, it stops the sync loop,
-     and `run_sync` returns the error. The process then ends, and the next start logs in again.
+     and `run_sync` returns the error. The process then ends. The next start fails in `connect`
+     until the operator sets a new token.
    * If the sync failed for another reason, it logs the error at `warn` and waits `SYNC_RETRY`
      (5 seconds).
+
+`run_sync` returns only with an error. To stop the sync, the runtime drops the future of
+`run_sync`.
 
 The SDK store holds the position of the sync, so the first sync after a start delivers what the
 bot missed. The age rule decides what becomes input.
 
-The runtime has one loop, the main loop. It reads the inputs of the plugins and of Matrix from
-the same channel. If the main loop waits for `send` or `members`, it handles no input while the
-homeserver is slow. The channel then fills, the handlers wait, and the sync waits too. No input
-is lost and the wait ends, but the runtime handles no plugin during that time. So the runtime
-gives each `Action::Matrix` and each `Action::MembersQuery` to one tokio task. That task performs
-the actions in order, and sends the result of `members` to the plugin. The queue to that task is
-bounded; T12 decides what happens when it is full. T12 can test this with `FakeMatrix`, which can
-wait. T11 adds a note with this rule under the heading "Task 12" of the plan (file 13 of the
-Detailed Implementation Plan).
-
-To stop the sync, the runtime drops the future of `run_sync`. The check of the closed channel
-alone can take a minute, because it runs after a sync.
+A handler waits when the inbound channel is full, and the sync then waits too. No input is lost.
 
 ### The fake
 
 ```rust
-#[derive(Debug)]
-pub struct FakeMatrix { /* Mutex over: sent: Vec<MatrixAction>, members: BTreeMap<String, Vec<String>>, failing: bool; and a tokio watch channel: held */ }
+#[derive(Debug, Default)]
+pub struct FakeMatrix { /* Mutex over: sent: Vec<MatrixAction>, members: BTreeMap<String, Vec<String>>, failing: bool */ }
 
 impl FakeMatrix {
-    pub fn new() -> Self;
     pub fn sent(&self) -> Vec<MatrixAction>;
     pub fn set_members(&self, room: &str, members: &[&str]);
     pub fn set_failing(&self, failing: bool);
-    pub fn set_held(&self, held: bool);
 }
 ```
 
 It implements `MatrixTransport`. `send` adds the action to the list and succeeds. `members`
 gives what the test set, or an empty list. While the fake is set to fail, both return an error
-and `send` records nothing. While the fake is held, both wait, and go on when the test calls
-`set_held(false)`. With this a test of T12 can show that the main loop handles a second input
-while a send waits. It needs no clock.
+and `send` records nothing. T12 needs that for its rule that a failed send is logged and does
+not stop the bot. The fake has no way to make a call wait; T12 adds one if its tests need it.
 
 The fake does not check ids, so it accepts an action that `MatrixClient` refuses. It gives an
 empty list for a room that the test did not set, where `MatrixClient` returns an error. Like
@@ -452,24 +464,26 @@ the helper `locked` of `store.rs`.
 * **Reason for Rejection**: Nothing in the plan of T12 calls it. T12 can add `joined_rooms`
   together with the code that calls it.
 
-### Alternative B: An access token and a device id in the configuration
+### Alternative B: The password in the configuration, and a login at each start
 
-* **Pros**: No password in the bot.
-* **Cons**: The operator must make the token by hand, and again when the homeserver refuses it.
-* **Reason for Rejection**: The plan has a user name and a password. See Open Questions.
+An earlier version of this design did this, as the plan does: a login with the password and a
+fixed device id at each start.
+
+* **Pros**: No manual login. A token that the homeserver refuses is replaced at the next start.
+* **Cons**: The password of the account is in the configuration for as long as the bot runs.
+* **Reason for Rejection**: The maintainer does not want the password there (2027-01-01).
 
 ### Alternative C: Log in once and keep the session in a file
 
-An earlier version of this design did this: a file `session.json` with the access token next to
-the SDK store.
+The bot would log in with the password at the first start, and write the access token to a file
+next to the SDK store.
 
-* **Pros**: One login for the life of the device.
+* **Pros**: The password is needed for the first start only.
 * **Cons**: Two places hold the identity of the device, and they can disagree: a stop between the
   login and the write of the file gives a new device at the next start, which the SDK store
-  refuses. An access token lies on the volume. A token that the homeserver refuses needs work by
-  hand.
-* **Reason for Rejection**: A login at each start with a fixed device id has none of these
-  problems.
+  refuses. The bot still gets the password once.
+* **Reason for Rejection**: With the access token in the configuration, the operator writes it
+  and the bot writes nothing.
 
 ### Alternative D: Drop all events from before the start
 
@@ -515,8 +529,8 @@ send.
 * **Pros**: The runtime never waits for the homeserver.
 * **Cons**: No test would run the queue and its tokio task, and the caller would no longer learn
   that a send failed.
-* **Reason for Rejection**: The runtime gets the same effect with one tokio task that sends in
-  order, and `FakeMatrix` can test that task.
+* **Reason for Rejection**: The runtime can do the same outside the real path, where
+  `FakeMatrix` can test it. T12 decides.
 
 ## Risks & Mitigations
 
@@ -524,10 +538,10 @@ send.
   the SDK in `send` and `members`, and does not run them. They hold these rules, which no test
   checks: the order of the steps of `connect`; when the recovery key is used; that the four
   handlers are registered and read the clock; that a refused token stops the sync loop and
-  another error makes it wait; that a closed channel stops the sync loop; the time limit and the
-  check of the room in `send` and `members`. *Mitigation*: the rules with branches that a plugin
+  another error makes it wait; the time limit and the check of the room in `send` and
+  `members`. *Mitigation*: the rules with branches that a plugin
   can see are in the pure functions. The author compiled the calls in a prototype against the
-  pinned version. T16 has the manual test; T11 adds its steps to the plan under Task 16 (file 13
+  pinned version, and ran the device part once (see "Versions"). T16 has the manual test; T11 adds its steps to the plan under Task 16 (file 13
   of the Detailed Implementation Plan).
 * **A large dependency.** `Cargo.lock` grows from 63 to 414 packages, and each package is code
   from outside. *Mitigation*: accepted; the plan chose the SDK for end-to-end encryption, which
@@ -544,19 +558,21 @@ send.
 * **The clock.** The age rule compares the clock of the host with the time stamp of a homeserver.
   A host clock that is more than two minutes wrong drops every event. *Mitigation*: the nodes
   use NTP. The first command of the manual test gets no answer when the clock is wrong.
-* **A fixed device id.** Each login of one bot would make the access token of a second bot with
-  the same account and device id invalid. *Mitigation*: one deployment with one replica (T16).
-  That a login with the id of a device that exists uses that device again is the rule of the
-  Matrix specification; the manual test checks it on the homeserver of the deployment.
+* **The homeserver ends the access token.** An administrator, or a "log out all devices", makes
+  the token invalid. The bot then stops and does not start again. *Mitigation*: the log names
+  the cause. The operator logs in by hand again with the same device id, which keeps the device
+  and its keys, and sets the new token. A homeserver that gives tokens with an end date needs
+  that work at each end date; Synapse gives none by default. See Future Improvements.
+* **Two bots with one token.** They would share one device and break its encryption state.
+  *Mitigation*: one deployment with one replica (T16).
+* **The homeserver limits the rate of requests.** Under load it refuses a send, and `send`
+  returns the error. *Mitigation*: T16 decides on an exception from the rate limit for the bot.
 * **A sync that fails for ever.** An account that is locked, or a damaged SDK store, makes each
   sync fail. The process stays alive, and the plugins get one `DISCONNECT`. *Mitigation*: the
   log has one `warn` line for each failed sync. T11 adds a note under Task 16: decide on a
   liveness check.
-* **A send makes the runtime wait.** `send` returns when the homeserver answered, or after
-  `SEND_TIMEOUT`. *Mitigation*: the rule for the runtime in "The sync loop".
-* **A late answer.** While the homeserver is slow, the tokio task of the runtime collects
-  actions, and sends them when the homeserver answers again. A user can get an answer minutes
-  late. *Mitigation*: the time limit of 30 seconds for each action, and a bounded queue in T12.
+* **A send makes the caller wait.** `send` returns when the homeserver answered, or after
+  `SEND_TIMEOUT`. *Mitigation*: the rule for the runtime in "The trait".
 * **A message that is decrypted late is lost.** When the keys of a message come after the
   message, the handler for messages does not run for it. The user gets no answer and sends the
   command again. *Mitigation*: accepted; the log line names the event.
@@ -576,6 +592,7 @@ send.
 ## Future Improvements
 
 * **Accept invitations** to the rooms of the configuration.
+* **Refresh tokens**, for a homeserver that gives access tokens with an end date.
 * **More message types**, when a plugin needs one.
 * **A reply in a thread**: `MatrixAction::Reply` gets a thread root.
 * **Remove the quoted text** from the body of a reply.
@@ -594,8 +611,8 @@ Work in these phases. Phases 1 to 6 and 8 each end with a build that passes and 
 
 1. Files 1 to 3: the new versions. Check: `cargo test --all --all-features` passes; the tests of
    the property store are the check of the new `rusqlite`.
-2. File 4: the trait, and the fake cases with a fake whose `send` records nothing and never
-   waits. Fake cases 1, 3 and 4 fail. Then write the fake.
+2. File 4: the trait, and the fake cases with a fake whose `send` records nothing. Fake cases 1
+   and 3 fail. Then write the fake.
 3. File 5, inbound, with `pub mod matrix;` in file 6: the inbound cases first, with an
    `is_current` that gives `true` and three functions that give `None`. The cases that expect an
    input fail, and case 9. Then write the functions.
@@ -642,9 +659,6 @@ The title of the pull request is `feat(core): Matrix transport on matrix-sdk`.
 2. `members` of a room that the test set gives its list; of another room, an empty list.
 3. While the fake is set to fail, `send` and `members` return an error and `sent()` stays empty.
    After `set_failing(false)`, one `send` succeeds and `sent()` holds that one action.
-4. While the fake is held, a `send` that the test starts as a tokio task does not finish:
-   `sent()` is empty after `tokio::task::yield_now()`. After `set_held(false)`, the task
-   finishes and `sent()` holds the action.
 
 #### 5. `crates/hera-core/src/matrix.rs` (Create)
 
@@ -694,7 +708,7 @@ expected JSON.
 
 **Config cases** (plain `#[test]`):
 
-1. The `Debug` text of a `MatrixConfig` does not contain its password, its passphrase or its
+1. The `Debug` text of a `MatrixConfig` does not contain its access token, its passphrase or its
    recovery key.
 
 #### 6. `crates/hera-core/src/lib.rs` (Modify)
@@ -735,7 +749,7 @@ expected JSON.
 * **Scope**: Unreleased, Added.
 * **Proposed Changes**: the Matrix transport, with the rules that an operator sees: the bot
   ignores its own events, events that are not current, edits, and all that is not plain text; it
-  logs in at each start with a fixed device id.
+  uses an access token and a device id from the configuration, and never the password.
 
 #### 12. `ROADMAP.md` (Modify)
 
@@ -748,25 +762,28 @@ expected JSON.
 * **Proposed Changes**:
   * Under "Task 11": this design replaces the shape in the plan, with a link.
   * Under "Task 12": the configuration fills `MatrixConfig`. It differs from the `Config` of the
-    plan: a device id, a store passphrase and a recovery key are new, and `store_path` is
-    `store_dir`. `run_sync` takes `&self`, not `self`. The trait has no `joined_rooms`. The main
-    loop must not wait for `send` or `members`; one tokio task performs the Matrix actions in
-    order, behind a bounded queue. The test: while `FakeMatrix` is held, the main loop still
-    handles a second input. `FakeMatrix` can fail, for the tests of the error paths. One
-    `Arc<MatrixClient>` serves the trait and `run_sync`. When `run_sync` returns an error, the
-    process ends. To stop the sync, drop the future of `run_sync`.
+    plan: a user id, a device id and an access token replace the user name and the password; a
+    store passphrase and a recovery key are new; `store_path` is `store_dir`. `run_sync` takes
+    `&self`, not `self`, and returns only with an error; the process then ends. The trait has no
+    `joined_rooms`. `send` and `members` can take 30 seconds, so the main loop must not wait for
+    them, and the order of the sends of one plugin must stay. `FakeMatrix` can fail, for the
+    tests of the error paths; it cannot wait. One `Arc<MatrixClient>` serves the trait and
+    `run_sync`. To stop the sync, drop the future of `run_sync`.
   * Under "Task 15": check that Kani builds `hera-core` with the SDK. If not, put `matrix.rs`
     behind a feature.
-  * Under "Task 16": the build stage of the image needs a C compiler and `cmake` for the TLS
-    library. The Secret gets the store passphrase, and the configuration the device id. The
-    operator joins the bot to its rooms before the first start. Decide on a liveness check, and
-    on an exception from the rate limit of the homeserver for the bot. The steps of the manual
-    test: start and see the joined rooms in the log; send a command in an encrypted room and get
-    the answer; restart twice, and check that the account still has one device `hera`, that it
-    still shows as verified, and that the log of the second start has no error of the recovery
-    key; send a command during a short restart and get the answer; stop for three minutes, send
-    a command, start, and get no answer; cut the network for five minutes and see the plugin
-    events `DISCONNECT` and `CONNECT`, once each.
+  * Under "Task 16": the build stage of the image needs a C compiler, and perhaps `cmake`, for
+    the TLS library. The runbook gets the manual login: one `POST /_matrix/client/v3/login` with
+    the password, a device id and the device name `hera`. The Secret gets the access token, the
+    store passphrase and the recovery key; the plan's password goes out. The operator joins the
+    bot to its rooms and sets up cross-signing with another Matrix client, and logs that client
+    out afterwards. Decide on a liveness check, and on an exception from the rate limit of the
+    homeserver for the bot. The steps of the manual test: start and see the joined rooms in the
+    log; send a command in an encrypted room and get the answer; restart twice, and check that
+    the account has the device of the configuration and no other, that it still shows as
+    verified, and that the log of the second start has no error of the recovery key; send a
+    command during a short restart and get the answer; stop for three minutes, send a command,
+    start, and get no answer; cut the network for five minutes and see the plugin events
+    `DISCONNECT` and `CONNECT`, once each.
 
 ### Verification Plan
 
