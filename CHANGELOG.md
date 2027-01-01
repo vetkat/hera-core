@@ -11,6 +11,18 @@ An entry describes a change that a plugin author or an operator of the bot can s
 
 ### Added
 
+- The binary `hera`. It reads its configuration from the environment variables `HERA_*`, and
+  joins the router, the plugin socket, the Matrix transport and the property store. The
+  [README](README.md#run-the-bot) lists the variables.
+- The plugin token must have 32 to 1024 printable ASCII characters, with no space, quote or
+  backslash.
+- The responses to `property`: `value` for `get` (`null` when the key does not exist), `keys`
+  for `keys`, without the plugin id in front. A store error gives the failure `store error`.
+- The response to `members` has the fields `members`, sorted, and `room`. It can come after the
+  responses to later requests: pair it with the request by `room`. The failures are
+  `members failed` and `busy`.
+- A message that a plugin sends while 64 sends wait for the homeserver is dropped, with a line
+  in the log. The plugin has its `ok` already.
 - `hera-proto`: the DaZeus-style `[ascii-size]{json}` framing codec. Kani proves that the codec
   never panics and that a frame survives a round trip
   ([verification](docs/verification.md)).

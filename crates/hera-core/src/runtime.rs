@@ -767,6 +767,7 @@ mod tests {
     async fn a_full_queue_drops_a_send_and_answers_busy_to_members() {
         let mut bench = start_with(GatedMatrix::shut(), false);
         bench.join(1, "ping").await;
+        assert_eq!(MATRIX_QUEUE, 64);
         // The worker holds the first send at the gate. The next 64 fill the queue.
         for number in 0..=MATRIX_QUEUE {
             let body = json!(number.to_string());

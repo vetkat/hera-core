@@ -1,6 +1,6 @@
 //! The core of Hera, a bot for Matrix. Plugins are separate processes that connect to the core.
 //!
-//! The crate has four parts:
+//! The crate has four parts, and a runtime that joins them:
 //!
 //! - [`router`] decides. `decide(&mut RouterState, Input) -> Vec<Action>` takes the state and one
 //!   input, changes the state, and returns the actions for the runtime. It does no I/O.
@@ -8,7 +8,11 @@
 //! - [`matrix`] is the Matrix transport, on `matrix-sdk`.
 //! - [`store`] is the property store: a key-value store for plugins, on SQLite.
 //!
-//! The effects are behind the traits in [`traits`]. The runtime gives the real implementations,
+//! - [`runtime`] is the loop: it calls `decide` for each input and performs each action.
+//!   [`config`] reads the configuration from environment variables. The binary `hera` builds
+//!   the real parts and runs the loop.
+//!
+//! The effects are behind the traits in [`traits`]. The binary gives the real implementations,
 //! and the tests give implementations in memory.
 //!
 //! # How the safety rules are checked
@@ -20,11 +24,6 @@
 //!
 //! The `hera-proto` crate has the page with the list of each rule and how it is checked
 //! (`hera_proto::verification`), and a guide to the proof tools (`hera_proto::formal_methods`).
-//!
-//! # What is not built yet
-//!
-//! The runtime that joins these parts into one process is not in this crate yet. So there is no
-//! program to run.
 #![deny(missing_docs)]
 // The futures of `matrix-sdk` are deep types. To prove that one is `Send`, which a task needs, the
 // compiler needs more than its default limit.
