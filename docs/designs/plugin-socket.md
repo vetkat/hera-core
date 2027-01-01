@@ -671,6 +671,8 @@ so the connection is in the table. "Then nothing" means: wait for the `serve` ta
    then `PluginDisconnected`, then nothing.
 8. The runtime is gone: the test drops the receiving end of the inbound channel before `serve`
    starts, and keeps the client end open. `serve` returns, and the table is empty.
+   A second round drops it after `PluginConnected`; the client then writes a frame, and `serve`
+   returns.
 9. A full queue ends the connection. A client never reads. The test calls `send` 257 times with
    no wait. `PluginDisconnected` arrives with the virtual clock unchanged, and the table is
    empty.

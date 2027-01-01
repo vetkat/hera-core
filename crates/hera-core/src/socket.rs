@@ -122,8 +122,9 @@ type Table = HashMap<ConnId, mpsc::Sender<Vec<u8>>>;
 /// The table of open connections: what the runtime uses to reach a plugin.
 ///
 /// Each connection has a queue of at most 256 frames. [`PluginSocket::send`] never waits: when
-/// the queue of a connection is full, the plugin is too slow, and the connection is closed. A
-/// copy of a `Writers` value shares the table.
+/// the queue of a connection is full, the plugin is too slow, and the connection is closed. The
+/// write of one frame has 10 seconds; after that the connection ends. A copy of a `Writers` value
+/// shares the table.
 #[derive(Debug, Clone, Default)]
 pub struct Writers {
     table: Arc<Mutex<Table>>,
@@ -172,6 +173,11 @@ impl PluginSocket for Writers {
 /// runtime, and writes the frames that the runtime gives to [`Writers`]. For each connection the
 /// runtime gets one [`Input::PluginConnected`], then the requests in the order of the plugin,
 /// then one [`Input::PluginDisconnected`], and nothing after that.
+///
+/// The limits of one connection: the server holds at most 32 bytes and one frame of
+/// [`MAX_FRAME`](hera_proto::frame::MAX_FRAME) bytes that the plugin sent and the runtime did not
+/// take yet; 256 frames can wait for the plugin; the write of one frame has 10 seconds. A
+/// connection that goes over a limit ends.
 ///
 /// A copy of a server shares the numbers and the table of connections.
 #[derive(Debug, Clone)]
@@ -702,6 +708,18 @@ mod tests {
         let (server, inbound) = server(16);
         drop(inbound);
         let (_client, task) = connect(&server, BUFFER);
+        within(task).await.unwrap();
+        assert!(locked(&server.writers().table).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_ends_when_the_runtime_goes_while_it_is_open() {
+        let (server, mut inbound) = server(16);
+        let (mut client, task) = connect(&server, BUFFER);
+        assert_eq!(input(&mut inbound).await, Input::PluginConnected(1));
+
+        drop(inbound);
+        client.write_all(&frame(&hello())).await.unwrap();
         within(task).await.unwrap();
         assert!(locked(&server.writers().table).is_empty());
     }
