@@ -92,7 +92,7 @@ Requests that a plugin can send. `decide_hello` handles `hello`, `decide_command
 | `reply` | room, event id, body | `MatrixAction::Reply` |
 | `react` | room, event id, emoji | `MatrixAction::React` |
 | `redact` | room, event id, optional reason | `MatrixAction::Redact` |
-| `rooms` | none | Response field `rooms`, from `RouterState::rooms`. |
+| `rooms` | none | Response field `rooms`, from `RouterState::rooms`: the rooms that the bot works in. |
 | `is_admin` | user id | Response field `is_admin`. |
 | `members` | room id | `Action::MembersQuery`. The caller sends the response. |
 | `config` | key | Response field `value`, from `RouterState::config`. |
@@ -105,6 +105,18 @@ and `DISCONNECT`.
 ## Invariants
 
 - Before a correct `hello`, every other request closes the connection (`decide_request`).
+- When `decide` returns `CloseConnection` for a connection, that connection is no longer in the
+  state. A request for a connection that is not in the state gives no action. So nothing that a
+  connection sends is handled after the router asked for its close (`decide`, `decide_request`).
+- At most one connection has a given plugin id. A correct `hello` with an id that another
+  connection has closes that other connection: the new one wins (`decide_hello`).
+- `hello` is valid once. On an authenticated connection it gets the failure response
+  `already authenticated`, and the connection stays as it is.
+- `RouterState::rooms` is an allow-list of room ids. A message, a reaction or a redaction in
+  another room gives no action (`decide_matrix`). A request `message`, `message_formatted`,
+  `reply`, `react`, `redact` or `members` for another room gets the failure response
+  `room not allowed` and has no other effect (`in_allowed_room`). An empty list allows no room.
+- With an empty `command_prefix`, no message is a command. `MESSAGE` events are still sent.
 - `hello` is refused, and the connection closed, when the configured token is empty, the token
   differs, the plugin id is empty or the plugin id contains a dot (`decide_hello`). The dot rule
   keeps the property keys of two plugins apart.
@@ -123,8 +135,12 @@ and `DISCONNECT`.
 - `MESSAGE`, `REACTION` and `REDACTION` go only to authenticated connections that subscribed to
   that name (`subscribers`). `CONNECT` and `DISCONNECT` go to all authenticated connections
   (`broadcast`).
-- An outbound request with bad parameters gives a failure response and no Matrix action.
-- If a response or event cannot be encoded, the connection is closed (`reply`, `event_to`).
+- An outbound request with bad parameters gives a failure response and no Matrix action. This
+  check comes before the room check.
+- A response that is larger than a frame is replaced by the failure response
+  `response too large`, with at most the first 64 characters of `did`. An event that is larger
+  than a frame is not sent to that plugin. Neither closes the connection. Any other response or
+  event that cannot be encoded closes it (`reply`, `event_to`).
 - `PropertyStore::keys(prefix)` returns each stored key that starts with `prefix`, compared byte
   for byte, and no other key. `_`, `%`, letter case and a zero byte have no special meaning. The
   keys are full keys, in ascending byte order. An empty prefix returns all keys. The shared test
@@ -137,9 +153,16 @@ and `DISCONNECT`.
 - Frames for one connection are written in the order of the `send` calls.
 - `send` and `close` never wait. A `send` to a connection that does not exist, and a `close` of
   one, do nothing.
-- The limits of one connection: the reader holds at most 32 + `MAX_FRAME` bytes and one read of
-  8 KiB; more than 32 bytes with no `{` end the connection; 256 frames can wait for the plugin,
+- The limits of one connection: the reader holds at most 7 + `MAX_FRAME` bytes and one read of
+  8 KiB; a size of more than 7 digits ends the connection (a rule of the codec); 256 frames can
+  wait for the plugin,
   and one frame more closes the connection; the write of one frame has 10 seconds.
+- The limits for a peer that has not made a request: at most 64 connection tasks exist, and a
+  connection more is dropped when it arrives, with no word to the runtime; a connection ends
+  when it has given no complete request 10 seconds after its `PluginConnected`, and bytes that
+  arrive do not move that time; the payload of the first frame is at most 4096 bytes, however
+  the peer splits it. After the first request, a connection has no time limit and the size
+  limit is `MAX_FRAME`.
 - A close by the core, from `close` or from a full queue, drops the frames in the queue and the
   bytes that are read after it.
 - Bytes that are not a frame, and a payload that is not a request, end the connection with no
@@ -150,27 +173,28 @@ and `DISCONNECT`.
 
 Known limits. The code does not check these:
 
-- Two connections can use the same plugin id. They then share one key namespace.
-- A correct `hello` for a connection id that is not in the state gets a success response, but no
-  connection is made.
-- A second `hello` on an authenticated connection gets `unknown request`.
-- The target room of an outbound request is not checked against `RouterState::rooms`, and inbound
-  events are not filtered by it.
-- With an empty `command_prefix`, each message that is not blank is read as a command.
+- Two processes that use one plugin id push each other out, each time one of them connects.
+  The router cannot log; the runtime must report it.
+- An entry of `RouterState::rooms` that is not a room id, such as an alias, matches no room, and
+  the router cannot report it.
 - `RouterState::config` must hold no secrets, because each authenticated plugin can read every
   entry. Only a doc comment says so.
-- Nothing limits the number of connections, and a connection that sends nothing stays open. A
-  peer without the token can send a frame of 1 MiB, which the core holds and parses
-  ([#31](https://github.com/vetkat/hera-core/issues/31)).
-- The queue of a connection is bounded in frames, not in bytes. The socket does not check the size
-  of a frame that it writes.
-- After the core closed a connection, the router keeps it until `PluginDisconnected`. Requests
-  that were read before the close are still handled
-  ([#32](https://github.com/vetkat/hera-core/issues/32)).
+- A peer without the token can hold all 64 places, 10 seconds each, and so keep plugins out.
+  The port must be on a network that only plugins reach.
+- The small size limit ends when the first request is read, not when the router accepts it. A
+  peer without the token can send a small request and a frame of 1 MiB behind it, before the
+  close of the router arrives.
+- A connection that said `hello` can be silent for ever. Nothing ends it.
+- A connection that waits to give `PluginConnected` to a full channel holds its place with no
+  time limit.
+- The queue of a connection is bounded in frames, not in bytes. Accepted: the frames come from
+  the router, and the codec builds none larger than `MAX_FRAME` and its digits.
+- When the socket closes a connection whose queue is full, the router does not hear of it until
+  `PluginDisconnected`. Requests that were read before that close are still handled.
 - A connection ends at once after a close, except that a write in progress can take 10 seconds
   and that the task can wait for the runtime to take requests. The last frames before a close can
   be lost.
-- The branch of `SocketServer::run` for an error of `accept` has no test.
+- `SocketServer::run`, which joins the TCP listener to the accept loop, has no test. The loop has.
 
 ## Side Effects
 

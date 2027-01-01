@@ -19,10 +19,12 @@ checks are in [docs/versioning.md](../docs/versioning.md).
 - `tools/check-version.sh <tag>`: the same check with the rules for a release tag, for example
   `v0.1.0`. Every first argument other than `notes` is read as a tag.
 - `tools/check-version.sh notes [version]`: prints the body of the changelog section of that
-  version. Without a version it uses the workspace version. It runs no check and exits 0, also
-  when the section does not exist.
+  version. Without a version it uses the workspace version. When the changelog has no section
+  for the version, or the section is empty, it prints one line on stderr and exits 1, so the
+  release workflow stops before it makes a release with empty notes.
 - Functions: `workspace_version <Cargo.toml text>`, `is_semver <string>`,
   `sections <changelog text>`, `section_body <changelog text> <section name>`,
+  `notes <changelog text> <version>`,
   `crate_problems <path> <manifest text>`, `problems <version> <changelog text> <tag>`, `main`.
 
 `pr-check.sh`

@@ -15,7 +15,7 @@ The codec is split so the verifiable logic is allocation-free:
 - **`decode_frame`** — a thin wrapper that runs `frame_bounds`, then `from_utf8` + `to_owned` to
   materialize the payload as a `String`. Covered by unit tests, not Kani (see "Why" below).
 
-Kani proofs (in `crates/hera-proto/src/frame.rs`, behind `#[cfg(kani)]`), all verifying in < 35s each:
+Kani proofs (in `crates/hera-proto/src/frame.rs`, behind `#[cfg(kani)]`), each verified in under 80 seconds by the `kani` job (2027-01-01):
 
 | Harness | Property |
 | --- | --- |
@@ -25,7 +25,17 @@ Kani proofs (in `crates/hera-proto/src/frame.rs`, behind `#[cfg(kani)]`), all ve
 | `strict_prefix_is_none` | Every strict prefix of a valid frame yields `Ok(None)` — no early/spurious frame, no premature error. |
 | `leading_nondigit_errs` | A leading non-digit (non-newline) byte is rejected as `Unexpected`. |
 | `oversize_is_rejected` | A declared size > `MAX_FRAME` is rejected as `Oversize` (no huge allocation). |
+| `zero_size_is_empty` | A declared size of 0, written with 1 to 7 zeros, is rejected as `Empty`. |
+| `too_many_digits_are_oversize` | More than 7 digits are rejected as `Oversize`, whatever they are and whatever follows, also with no `{`. |
+| `encode_smallest_then_bounds_roundtrips` | The smallest text that the encoder accepts, `{`, is located back exactly. |
+| `encoder_accepts_exactly_an_object_start` | `encode_frame` accepts a text of 0 to 4 printable bytes exactly when it is not empty and starts with `{`. |
 | `bounds_never_panics` | `frame_bounds` never panics on any 8-byte input. |
+
+The four rows before the last were added with the [protocol hardening](designs/protocol-hardening.md)
+and were first run by the `kani` job of its pull request; Kani is not installed on the machine
+where they were written. No harness covers the size rule of `encode_frame`: it needs a text of
+more than 1 MiB, which is far outside what the model checker can hold. A unit test checks it.
+No harness covers `message.rs`, which is `serde_json` on text.
 
 ### Why `decode_frame` itself isn't a Kani harness
 
