@@ -10,7 +10,8 @@
 
 Hera is a chat bot for Matrix. It has a core, which is one process, and plugins, which are
 separate processes. The part of the core that decides what to do is the router. The router is
-pure: its function `decide` takes one `Input` value and returns a list of `Action` values. A
+pure: its function `decide` takes the router state and one `Input` value, and returns a list of
+`Action` values. A
 second part, the runtime, will perform the actions through three effect traits. Two exist:
 `PropertyStore` and `PluginSocket`. This design adds the third, `MatrixTransport`, and the code
 behind it.
@@ -27,7 +28,7 @@ This is T11, task 11 of the [implementation plan](../superpowers/plans/2026-06-2
 T12. T14 is the ping plugin and the test of the full loop. T15 is the machine-checked proofs of
 the router. T16 is the deployment and the manual test against a real homeserver: the bot runs as
 one container in Kubernetes, which starts it again when the process ends. The data of the bot is
-on a volume, and its access token and keys are in a Kubernetes Secret.
+on a volume. Its access token, store passphrase and recovery key are in a Kubernetes Secret.
 
 ### Terms
 
@@ -37,7 +38,8 @@ on a volume, and its access token and keys are in a Kubernetes Secret.
 * **Sync**: the request with which a Matrix client gets new events. The client keeps its
   position, so a client that was away gets what it missed.
 * **Link**: the connection of the bot to the homeserver. The link is up when the last sync
-  worked, and down when it failed.
+  worked, and down when it failed. Before the first sync the link counts as up, because
+  `connect` reached the homeserver.
 * **Reaction**: an event that adds an emoji to another event (relation `m.annotation`).
 * **Redaction**: an event that deletes another event.
 * **Edit**: a new message that replaces an old one (relation `m.replace`).
@@ -161,7 +163,7 @@ points open.
 
 ### CUJ 5: The network fails and comes back
 
-* **Given**: the bot runs, and plugins are subscribed to `CONNECT` and `DISCONNECT`.
+* **Given**: the bot runs, and authenticated plugins are connected.
 * **When**: several syncs fail, and then a sync works.
 * **Then**: the runtime gets `Disconnected` once and then `Connected` once.
 * **Covered by**: link cases 1 to 3. Only T16 covers that a sync fails when the network does.
@@ -223,13 +225,14 @@ plugin request `rooms` from its own state. So the trait does not have it.
 ### Versions
 
 * `matrix-sdk` = `0.21`, in the form of the other dependencies of the workspace: any 0.21.x,
-  with the exact version (0.21.0) in `Cargo.lock`, which is in the repository. It has
+  with the exact version (0.21.0) in `Cargo.lock`, which is in the repository. The plan asks for
+  an exact version; the lock file gives that, and Dependabot can still propose 0.21.1. It has
   `default-features = false` and the features `e2e-encryption`, `sqlite` and `rustls-aws-lc-rs`.
   The last one selects a TLS library that is built from C source, so the image needs no OpenSSL,
   and the build stage needs a C compiler. On some targets that library also needs `cmake`; T16
   checks this for the image.
-* `rusqlite` moves from `0.32` to `0.43`, still with `bundled`. The property store uses only
-  `open`, `execute`, `prepare` and `query`; its tests run unchanged.
+* `rusqlite` moves from `0.32` to `0.43`, still with `bundled`. The tests of the property store
+  run unchanged.
 * `Cargo.lock` grows from 63 to 414 packages. See Risks.
 
 The author compiled a prototype with the calls of the SDK that this design names, against these
@@ -241,7 +244,8 @@ in a container on the same machine (2027-01-01). One login with `curl` and a fix
 an access token. A bot built from the calls below ran twice with that token and the same SDK
 store. Both runs had the same device id and the same device key. A second user sent messages to
 an encrypted room the whole time. The second run decrypted the messages that were sent while the
-bot was stopped, and the second user saw one device of the bot. This is not a test of the suite.
+bot was stopped, and the second user saw one device of the bot. This run is not part of the test
+suite.
 
 The calls:
 
@@ -249,10 +253,10 @@ The calls:
 | --- | --- |
 | Build the SDK client | `Client::builder().homeserver_url(..).sqlite_store(dir, Some(passphrase)).request_config(RequestConfig::short_retry()).build()` |
 | Restore the session | `client.restore_session(MatrixSession { meta: SessionMeta { user_id, device_id }, tokens: SessionTokens { access_token, refresh_token: None } })` |
-| Check the token | `client.whoami()` |
-| Own id | `client.user_id()` |
+| Check the token | `client.whoami()`, which gives the user id and the device id of the token |
+| Own id | `client.user_id()` gives an `Option`; `None` is an error of `run_sync` |
 | Wait for the setup of encryption | `client.encryption().wait_for_e2ee_initialization_tasks()` |
-| Has the cross-signing keys | `client.encryption().cross_signing_status()`, then `is_complete()` |
+| Has the cross-signing keys | `client.encryption().cross_signing_status()` gives an `Option`; `None` counts as no keys; else `is_complete()` |
 | Use the recovery key | `client.encryption().recovery().recover(key)` |
 | Handlers | `client.add_event_handler`, with `OriginalSyncRoomMessageEvent`, `OriginalSyncReactionEvent`, `OriginalSyncRoomRedactionEvent`, `OriginalSyncRoomEncryptedEvent`, and `Room` as the second argument |
 | Sync loop | `client.sync_with_result_callback(SyncSettings::default(), ..)`, which stops when the callback returns `LoopCtrl::Break` or an `Err` |
@@ -288,14 +292,18 @@ The rules:
   the SDK store is new.
 * A message gives an input only when its type is `m.text`. The function copies the body and the
   event id. `formatted_html` is the formatted body when the format is HTML. `thread_root` is the
-  root event when the message is in a thread.
+  root event when the message is in a thread. A reply gives an input like any other message.
 * An edit gives `None`.
 * A reaction gives its target event and its key.
 * A redaction gives the event that it redacts. In old room versions, the id of that event is at
   the top of the redaction. In new room versions, it is in the content. `redaction_input` reads
-  both places. If neither has the id, the result is `None`.
+  the top first and then the content. If neither has the id, the result is `None`.
 
 The functions do not read the clock. The handler reads `SystemTime::now()` and passes the value.
+
+The SDK delivers the events of every room that the account is joined to. The transport gives all
+of them to the runtime. The router does not compare the room with its list of rooms; that is a
+known limit of the router.
 
 ### The state of the link
 
@@ -308,13 +316,17 @@ each change. `link_input` gives `Connected` when the link was down and a sync wo
 `Disconnected` when the link was up and a sync failed, and `None` in the two other cases.
 `run_sync` keeps `was_up` in a local variable.
 
-`Disconnected` can come late. A sync is a request that waits up to 30 seconds for events, and the
-SDK tries a failed request three more times before it reports the error. So after a network
-fault, the first failed sync can be a minute or more away.
+`Disconnected` can come late. A sync is a request that waits up to 30 seconds for events, and
+the SDK client gives it 30 seconds more before it fails. `connect` sets the SDK client to try
+each request three times in all. So on a network that drops packets with no answer, the first
+failed sync can come about three minutes after the fault. That is longer than `MAX_AGE`: when
+the link comes back after such a fault, the age rule drops the commands that users sent at its
+start.
 
 ### Outbound: from an action to a request
 
 ```rust
+#[derive(Debug)]
 enum Outgoing {
     Message(RoomMessageEventContent),
     Reaction(ReactionEventContent),
@@ -357,27 +369,32 @@ impl MatrixClient {
 }
 ```
 
-`MatrixConfig` has a hand-written `Debug` that shows no access token, passphrase or key.
-`user_id` is the full Matrix id (`@hera:example.org`).
+`MatrixConfig` has a hand-written `Debug`. It shows the homeserver URL, the user id, the device
+id and the store directory, and ends with `..` (`finish_non_exhaustive`). It shows neither the
+access token, the store passphrase nor the recovery key. `user_id` is the full Matrix id
+(`@hera:example.org`).
 
-The operator logs in once, by hand, with the password of the account and a device id of the
-operator's choice (runbook of T16, one request with `curl`). The homeserver gives an access
-token. The user id, the device id and the access token go into the configuration. The bot never
+The operator logs in once, by hand, with the password of the account and a device id that the
+operator chooses. The login is one request with `curl`; the runbook of T16 has it. The
+homeserver gives an access token. The user id, the device id and the access token go into the configuration. The bot never
 has the password.
 
 `connect` does these steps:
 
 1. Build the SDK client with the homeserver URL and the SDK store in `store_dir`, encrypted with
    the passphrase. The SDK client tries a failed request three more times.
-2. Restore the session from the user id, the device id and the access token. This makes no
-   request. At the first start the SDK makes the encryption keys of the device and keeps them in
+2. Restore the session from the user id, the device id and the access token. The call itself
+   waits for no request. It starts the setup of encryption of the SDK in the background, which
+   makes requests. At the first start the SDK makes the encryption keys of the device and keeps them in
    the SDK store. At each later start it finds them there, so the bot is the same device.
-3. Ask the homeserver who the token belongs to. This is the check of the access token.
-4. If a recovery key is configured: wait until the SDK has finished the setup of encryption. If
+3. Ask the homeserver who the token belongs to. This is the check of the access token. If the
+   user id or the device id of the answer differs from the configuration, `connect` returns an
+   error.
+4. If a recovery key is configured, wait until the SDK has finished the setup of encryption. If
    the device does not have the cross-signing keys, use the recovery key. The device then has
    the cross-signing keys and signs itself, so other users see it as verified. The use of the
-   recovery key can report an error after it gave the keys, for example when the key backup of
-   the account is not in order. So `connect` checks again. If the device now has the
+   recovery key can report an error after it gave the keys, for example when the account has no
+   key backup that works. So `connect` reads the cross-signing status again. If the device now has the
    cross-signing keys, `connect` logs the error at `warn` and goes on. If not, `connect` returns
    the error. After the first start that verified the device, the operator can remove the
    recovery key from the Secret.
@@ -389,11 +406,12 @@ bot again, and the error repeats in the log until the operator acts. The cases:
 | --- | --- | --- |
 | A wrong store passphrase | 1 | Set the right passphrase. |
 | An SDK store that belongs to another device id or user id | 2 | Set the old ids again, or remove the SDK store and verify the device again. |
-| An access token that the homeserver refuses | 3 | Log in by hand again, with the same device id, and set the new token. |
+| An access token that the homeserver refuses, or that belongs to another user or device | 3 | Log in by hand again, with the same device id, and set the new token. |
 | A wrong recovery key | 4 | Set the right key. |
 
 `MatrixClient` implements `MatrixTransport`. `send` calls `outgoing`, looks up the room, checks
-that the bot is joined to it, and calls `Room::send` or `Room::redact` of the SDK under
+that the bot is joined to it (the SDK checks this for a message, not for a redaction or for the
+members), and calls `Room::send` or `Room::redact` of the SDK under
 `SEND_TIMEOUT`. `members` does the same checks and asks the SDK for the joined members of the
 room, under the same limit. The runtime holds one `Arc<MatrixClient>`, for the trait and for
 `run_sync`.
@@ -404,24 +422,26 @@ The runtime calls `run_sync` once. `run_sync` does these steps:
 
 1. Read the Matrix id of the bot from the SDK client, for the `own` argument of the pure
    functions.
-2. Send `MatrixInput::Connected`: `connect` reached the homeserver, so the link is up, and
-   `was_up` starts as true. This input is in the channel before any other Matrix input.
+2. Send `MatrixInput::Connected`. No sync has run yet, but `connect` reached the homeserver. So
+   `run_sync` takes the link as up, and `was_up` starts as true. This input is in the channel
+   before any other Matrix input.
 3. Register four handlers. Three are for messages, reactions and redactions. Each of these reads
-   the clock, calls its pure function and sends the input, if there is one. A handler ignores a
-   closed channel. The fourth is for an
+   the clock, calls its pure function and sends the input, if there is one. The fourth is for an
    encrypted event that the SDK could not decrypt. If the event is current, it writes a log line
    at `warn` with the room and the event id. It sends no input.
 4. Run the sync loop of the SDK. The SDK calls a function, the callback, after each sync. The
    handlers run while the SDK processes a sync, so the inputs of a sync come before the callback
-   of that sync. The callback does three things in this order:
-   * It calls `link_input` with the result of the sync and sends the input, if there is one.
-     After the first sync that works, it logs the ids of the joined rooms once, at `info`, so an
-     operator can see that a room is missing from the list.
-   * If the sync failed because the homeserver refuses the access token, it stops the sync loop,
-     and `run_sync` returns the error. The process then ends. The next start fails in `connect`
-     until the operator sets a new token.
-   * If the sync failed for another reason, it logs the error at `warn` and waits `SYNC_RETRY`
-     (5 seconds).
+   of that sync. The callback first calls `link_input` with the result of the sync and sends the
+   input, if there is one. After the first sync that works, it logs the ids of the joined rooms
+   once, at `info`, so an operator can see that a room is missing from the list. Then, if the
+   sync failed, it does one of two things:
+   * If the homeserver refuses the access token, it stops the sync loop, and `run_sync` returns
+     the error. The process then ends. Kubernetes starts the bot again, and each start fails in
+     `connect` until the operator sets a new token.
+   * For another error, it logs the error at `warn` and waits `SYNC_RETRY` (5 seconds).
+
+The log lines have the style of `socket.rs`: `tracing::warn!(%error, "…")`, with the room and the
+event id as fields where the text names them.
 
 `run_sync` returns only with an error. To stop the sync, the runtime drops the future of
 `run_sync`.
@@ -429,7 +449,10 @@ The runtime calls `run_sync` once. `run_sync` does these steps:
 The SDK store holds the position of the sync, so the first sync after a start delivers what the
 bot missed. The age rule decides what becomes input.
 
-A handler waits when the inbound channel is full, and the sync then waits too. No input is lost.
+A handler waits when the inbound channel is full, and the sync then waits too. No input is lost
+while the runtime reads the channel. When the channel is closed, `run_sync`, the handlers and
+the callback drop the input and report no error. The runtime closes the channel only when it
+stops.
 
 ### The fake
 
@@ -446,13 +469,15 @@ impl FakeMatrix {
 
 It implements `MatrixTransport`. `send` adds the action to the list and succeeds. `members`
 gives what the test set, or an empty list. While the fake is set to fail, both return an error
-and `send` records nothing. T12 needs that for its rule that a failed send is logged and does
-not stop the bot. The fake has no way to make a call wait; T12 adds one if its tests need it.
+and `send` records nothing. T12 needs the failing fake to test its rule: the runtime logs a
+failed send and does not stop. The fake has no way to make a call wait; T12 adds one if its tests need it.
 
-The fake does not check ids, so it accepts an action that `MatrixClient` refuses. It gives an
+The fake does not check ids, so it accepts an action with an id that is not valid. `MatrixClient`
+refuses such an action. The fake gives an
 empty list for a room that the test did not set, where `MatrixClient` returns an error. Like
 `MemStore`, it is public and not behind `cfg(test)`, so the tests of T12 and T14 can use it. The
-plan puts it behind `cfg(test)`; a test of another crate could not use it there. The lock uses
+plan puts it "under `#[cfg(test)]` or a `testkit` module"; a test of another crate could not use
+it under `cfg(test)`. The lock uses
 the helper `locked` of `store.rs`.
 
 ## Alternatives Considered
@@ -466,22 +491,21 @@ the helper `locked` of `store.rs`.
 
 ### Alternative B: The password in the configuration, and a login at each start
 
-An earlier version of this design did this, as the plan does: a login with the password and a
-fixed device id at each start.
+The plan logs in with the password. An earlier version of this design added a fixed device id
+to that login, and logged in at each start.
 
-* **Pros**: No manual login. A token that the homeserver refuses is replaced at the next start.
+* **Pros**: No manual login. When the homeserver refuses a token, the next start gets a new one.
 * **Cons**: The password of the account is in the configuration for as long as the bot runs.
-* **Reason for Rejection**: The maintainer does not want the password there (2027-01-01).
+* **Reason for Rejection**: The maintainer does not want the password in the configuration
+  (2027-01-01).
 
-### Alternative C: Log in once and keep the session in a file
+### Alternative C: Log in once and keep the access token in a file
 
-The bot would log in with the password at the first start, and write the access token to a file
-next to the SDK store.
+The bot would log in with the password and a fixed device id at the first start, and write the
+access token to a file next to the SDK store.
 
-* **Pros**: The password is needed for the first start only.
-* **Cons**: Two places hold the identity of the device, and they can disagree: a stop between the
-  login and the write of the file gives a new device at the next start, which the SDK store
-  refuses. The bot still gets the password once.
+* **Pros**: The bot needs the password for the first start only.
+* **Cons**: The bot still gets the password once. The bot writes a secret to the volume.
 * **Reason for Rejection**: With the access token in the configuration, the operator writes it
   and the bot writes nothing.
 
@@ -498,7 +522,7 @@ An earlier version of this design did this, with one sync before the handlers ar
 
 The SDK has test helpers that run a mock HTTP server on the loopback interface.
 
-* **Pros**: Login, sync and send would have tests in CI.
+* **Pros**: `connect`, the sync loop and `send` would have tests in CI.
 * **Cons**: It is a real socket, against the project rule. The responses of the mock must follow
   the homeserver API by hand. The mock does not do encryption.
 * **Reason for Rejection**: The pure functions hold the rules that a plugin can see. T16 tests
@@ -529,26 +553,32 @@ send.
 * **Pros**: The runtime never waits for the homeserver.
 * **Cons**: No test would run the queue and its tokio task, and the caller would no longer learn
   that a send failed.
-* **Reason for Rejection**: The runtime can do the same outside the real path, where
-  `FakeMatrix` can test it. T12 decides.
+* **Reason for Rejection**: The runtime can do the same outside the real path, where a test can
+  run it with `FakeMatrix`. T12 decides.
 
 ## Risks & Mitigations
 
 * **The real path has no automated test.** CI compiles `connect`, `run_sync`, and the calls of
-  the SDK in `send` and `members`, and does not run them. They hold these rules, which no test
-  checks: the order of the steps of `connect`; when the recovery key is used; that the four
-  handlers are registered and read the clock; that a refused token stops the sync loop and
-  another error makes it wait; the time limit and the check of the room in `send` and
-  `members`. *Mitigation*: the rules with branches that a plugin
-  can see are in the pure functions. The author compiled the calls in a prototype against the
-  pinned version, and ran the device part once (see "Versions"). T16 has the manual test; T11 adds its steps to the plan under Task 16 (file 13
-  of the Detailed Implementation Plan).
+  the SDK in `send` and `members`, and does not run them. No test checks these rules of the real
+  path:
+  * the order of the steps of `connect`, and the comparison of the ids;
+  * when the recovery key is used;
+  * that `Connected` is sent before the handlers are registered;
+  * that the four handlers are registered and read the clock;
+  * that a refused token stops the sync loop and another error makes it wait;
+  * that a closed channel gives no error;
+  * the time limit and the check of the room in `send` and `members`.
+
+  *Mitigation*: the rules with branches that a plugin can see are in the pure functions. The
+  author compiled the calls in a prototype against the pinned version, and ran the device part
+  once (see "Versions"). T16 has the manual test; T11 adds its steps to the plan under Task 16
+  (file 13 of the Detailed Implementation Plan).
 * **A large dependency.** `Cargo.lock` grows from 63 to 414 packages, and each package is code
   from outside. *Mitigation*: accepted; the plan chose the SDK for end-to-end encryption, which
   is not safe to write again. CI caches the build. Dependabot (`.github/dependabot.yml`) proposes
   new versions. Whether Kani can build `hera-core` with the SDK is not known; see Alternative G.
 * **The SDK changes.** Its API differs from release to release. *Mitigation*: the version is
-  pinned to `0.21`. All use of the SDK is in `matrix.rs`; no other file names one of its types.
+  held to 0.21.x. All use of the SDK is in `matrix.rs`; no other file names one of its types.
 * **The move of `rusqlite`.** From 0.32 to 0.43, with a newer SQLite inside. *Mitigation*: the
   tests of the property store run against the new version in this task. T9 (the property store)
   tried its queries with both versions.
@@ -558,11 +588,13 @@ send.
 * **The clock.** The age rule compares the clock of the host with the time stamp of a homeserver.
   A host clock that is more than two minutes wrong drops every event. *Mitigation*: the nodes
   use NTP. The first command of the manual test gets no answer when the clock is wrong.
-* **The homeserver ends the access token.** An administrator, or a "log out all devices", makes
-  the token invalid. The bot then stops and does not start again. *Mitigation*: the log names
-  the cause. The operator logs in by hand again with the same device id, which keeps the device
-  and its keys, and sets the new token. A homeserver that gives tokens with an end date needs
-  that work at each end date; Synapse gives none by default. See Future Improvements.
+* **The homeserver refuses the access token.** An administrator, or a "log out all devices",
+  makes the homeserver refuse the token. The sync loop then stops and the process ends.
+  Kubernetes starts the bot again, and each start fails in `connect`. *Mitigation*: the log
+  names the cause. The operator logs in by hand again with the same device id. The device and
+  its encryption keys stay the same. The operator then sets the new token. A homeserver that
+  gives tokens with an end date needs this work at each end date. Synapse sets no end date by
+  default. See Future Improvements.
 * **Two bots with one token.** They would share one device and break its encryption state.
   *Mitigation*: one deployment with one replica (T16).
 * **The homeserver limits the rate of requests.** Under load it refuses a send, and `send`
@@ -576,8 +608,9 @@ send.
 * **A message that is decrypted late is lost.** When the keys of a message come after the
   message, the handler for messages does not run for it. The user gets no answer and sends the
   command again. *Mitigation*: accepted; the log line names the event.
-* **A command during a long stop is lost.** A command that is older than two minutes at the
-  start gets no answer. *Mitigation*: accepted.
+* **A command during a long stop or a long network fault is lost.** A command that is older
+  than two minutes when the bot gets it has no answer. See "The state of the link" for the
+  network fault. *Mitigation*: accepted.
 * **Rollout and rollback.** Nothing uses the transport until T12. The only change for code that
   exists is the version of `rusqlite`.
 
@@ -607,12 +640,18 @@ The lint rules of the workspace deny `unwrap`, `expect`, `panic!`, `todo!` and `
 Each new test module carries `#[allow(clippy::unwrap_used)]`. `lib.rs` has
 `#![deny(missing_docs)]`: each public item gets a `///` doc comment.
 
-Work in these phases. Phases 1 to 6 and 8 each end with a build that passes and a commit.
+Work in these phases. Phases 1 to 6 and 8 each end with a build that passes and a commit. In
+phases 3 to 5 only the tests use the new private functions and constants, so clippy reports dead
+code for those commits. That is expected, and it ends in phase 6. Do not add `pub` or an `allow`
+for it. No file under `.github/` changes, and the crate gets no cargo feature.
 
 1. Files 1 to 3: the new versions. Check: `cargo test --all --all-features` passes; the tests of
-   the property store are the check of the new `rusqlite`.
-2. File 4: the trait, and the fake cases with a fake whose `send` records nothing. Fake cases 1
-   and 3 fail. Then write the fake.
+   the property store are the check of the new `rusqlite`. The job `kani` of the pull request
+   must stay green with the new lock file. If it does not, stop and leave a note: the workflow
+   files are not to be changed in a task.
+2. File 4: the trait, and the fake cases with a fake whose `send` records nothing, whose
+   `members` gives an empty list, and whose setters do nothing. All three fake cases fail. Then
+   write the fake.
 3. File 5, inbound, with `pub mod matrix;` in file 6: the inbound cases first, with an
    `is_current` that gives `true` and three functions that give `None`. The cases that expect an
    input fail, and case 9. Then write the functions.
@@ -620,8 +659,10 @@ Work in these phases. Phases 1 to 6 and 8 each end with a build that passes and 
    fail. Then write it.
 5. File 5, outbound: the outbound cases first, with an `outgoing` that gives an error. All but
    case 6 fail. Then write it.
-6. File 5, `MatrixConfig` with config case 1, `MatrixClient`, `connect`, `run_sync` and the trait
-   implementation. No test runs the last four. Check: `cargo build --all --all-features`.
+6. File 5, `MatrixConfig` with config case 1, first with `#[derive(Debug)]`: the case fails. Then
+   write `Debug` by hand. Then `MatrixClient`, `connect`, `run_sync` and the trait
+   implementation. No test runs the last four. Check: `cargo build --all --all-features` and
+   `cargo test --all --all-features`.
 7. The check of the tests from the Verification Plan.
 8. Files 7 to 13. Check: the lint commands of the Verification Plan.
 9. A review of the whole change against this design and the project rules.
@@ -668,8 +709,12 @@ The title of the pull request is `feat(core): Matrix transport on matrix-sdk`.
   `Outgoing` and `outgoing`; `MatrixConfig`; `MatrixClient`; the tests.
 
 The tests build an event of the SDK from JSON with `serde_json::from_value`, so they need no
-homeserver. The id of the bot in the tests is `@hera:hs`. Each event has the time stamp
-`1_000_000`, and `now_ms` is `1_000_000` unless the case says another value.
+homeserver. The id of the bot in the tests is `@hera:hs`, the other sender is `@a:hs`, the room
+is `!r:hs`, the event is `$e1:hs` and a target event is `$t1:hs`. Each event has the time stamp
+`1_000_000`, and `now_ms` is `1_000_000` unless the case says another value. A message fixture
+has the fields `type`, `event_id`, `sender`, `origin_server_ts` and `content`. The lint rules
+deny `panic!` in tests too, so a test takes a value out of an enum with `assert!(matches!(…))`,
+as `router.rs` does, or with a helper of the test module that gives an `Option`.
 
 **Inbound cases** (plain `#[test]`):
 
@@ -678,7 +723,8 @@ homeserver. The id of the bot in the tests is `@hera:hs`. Each event has the tim
 2. A text message with an HTML body in a thread gives both fields.
 3. A text message from `@hera:hs` gives `None`.
 4. A message of type `m.notice`, and one of type `m.image`, give `None`.
-5. A message with the relation `m.replace` gives `None`.
+5. A message with the relation `m.replace` gives `None`. The fixture has `m.new_content` too;
+   the SDK refuses an edit without it.
 6. A reaction gives `Reaction` with the target and the key. One from the bot gives `None`.
 7. A redaction with the target at the top of the event gives `Redaction`. One with the target in
    the content gives the same. One from the bot gives `None`.
@@ -687,6 +733,13 @@ homeserver. The id of the bot in the tests is `@hera:hs`. Each event has the tim
 9. `is_current(1_000_000, 1_000_000 + 120_000)` is true. With one millisecond more in the event,
    it is false. `is_current(0, u64::MAX)` and `is_current(u64::MAX, 0)` are false and do not
    overflow.
+10. A text message with a formatted body whose format is not HTML gives `Message` with `None`
+    for `formatted_html`.
+11. A text message with the relation `m.in_reply_to` gives `Message`, with `None` for
+    `thread_root`.
+
+The rule "neither place has the id" of a redaction: try such an event in a test. If the SDK
+refuses to read it, the branch has no case, and a comment in the code says so.
 
 **Link cases** (plain `#[test]`):
 
@@ -694,8 +747,8 @@ homeserver. The id of the bot in the tests is `@hera:hs`. Each event has the tim
 2. Up and a sync that failed give `Disconnected`.
 3. Up and worked, and down and failed, give `None`.
 
-**Outbound cases** (plain `#[test]`). Cases 1 to 4 compare the JSON of the content with the
-expected JSON.
+**Outbound cases** (plain `#[test]`). Cases 1 to 4 compare the whole JSON of the content with
+the expected JSON, so a field that the design does not name, such as a mention, fails the case.
 
 1. `Message` gives `{"msgtype":"m.text","body":…}`.
 2. `MessageFormatted` gives the plain body, the format `org.matrix.custom.html` and the HTML
@@ -704,12 +757,14 @@ expected JSON.
 4. `React` gives `m.relates_to` with `rel_type` `m.annotation`, the event id and the key.
 5. `Redact` gives `Outgoing::Redaction` with the target and `Some(reason)`; without a reason,
    `None`.
-6. A room id that is not valid, and an event id that is not valid, give an error.
+6. Each of the five actions with the room `room` gives an error (`is_err()`). `Reply`, `React`
+   and `Redact` with the room `!r:hs` and the event `event` give an error.
 
 **Config cases** (plain `#[test]`):
 
-1. The `Debug` text of a `MatrixConfig` does not contain its access token, its passphrase or its
-   recovery key.
+1. A `MatrixConfig` with the access token `tok-SECRET`, the passphrase `pass-SECRET` and the
+   recovery key `Some("key-SECRET")`: its `Debug` text does not contain `SECRET`, and contains
+   the user id.
 
 #### 6. `crates/hera-core/src/lib.rs` (Modify)
 
@@ -719,23 +774,24 @@ expected JSON.
 #### 7. `crates/hera-core/src/README.md` (Modify)
 
 * **Scope**: all sections.
-* **Proposed Changes**: the Overview names `matrix.rs` and says that only the runtime is not in
-  the directory yet. Interface gets `MatrixTransport`, `MatrixConfig`, `MatrixClient` and
+* **Proposed Changes**: the Overview names `matrix.rs`, links this design in its list of
+  designs, and says that only the runtime is not in the directory yet. Interface gets `MatrixTransport`, `MatrixConfig`, `MatrixClient` and
   `FakeMatrix`. Invariants gets the rules of the sections "Inbound: from an event to an input",
   "The state of the link" and "Outbound: from an action to a request", and that `matrix.rs` is
-  the only file that names a type of the SDK. Its paragraph "Known limits" gets the accepted
-  risks. Side Effects gets the network, the clock and the store directory. Verification says
+  the only file that names a type of the SDK. Its paragraph "Known limits" gets: a message that
+  is decrypted late, a command during a long stop or network fault, the quoted text of a reply,
+  and a reply in a thread. Side Effects gets the network, the clock and the store directory. Verification says
   which functions no test runs.
 
 #### 8. `crates/hera-core/README.md` (Modify)
 
-* **Scope**: the sentences that list the parts that exist.
-* **Proposed Changes**: the transport exists; the list of what is not written starts at T12.
+* **Scope**: the sentence "For now it holds …" and the list of the contents of `src`.
+* **Proposed Changes**: add the Matrix transport to both.
 
 #### 9. `crates/README.md` (Modify)
 
-* **Scope**: the sentence on `hera-core`.
-* **Proposed Changes**: the same.
+* **Scope**: the sentence that describes `hera-core`.
+* **Proposed Changes**: add the Matrix transport.
 
 #### 10. `README.md` (Modify)
 
@@ -760,7 +816,8 @@ expected JSON.
 
 * **Scope**: notes under four headings.
 * **Proposed Changes**:
-  * Under "Task 11": this design replaces the shape in the plan, with a link.
+  * Under "Task 11": this design replaces the shape in the plan, with a link. The status line of
+    this design changes to "Accepted" in the same pull request.
   * Under "Task 12": the configuration fills `MatrixConfig`. It differs from the `Config` of the
     plan: a user id, a device id and an access token replace the user name and the password; a
     store passphrase and a recovery key are new; `store_path` is `store_dir`. `run_sync` takes
@@ -790,7 +847,7 @@ expected JSON.
 * **Compilation/Build**: `cargo build --all --all-features`
 * **Unit Tests**: `cargo test --all --all-features`.
 * **E2E/Integration**: none in this task. The manual test is T16.
-* **Check of the tests**: Do this once, by hand. Seven changes, each undone before the next.
+* **Check of the tests**: Do this once, by hand. Eleven changes, each undone before the next.
   Commit before the first one.
   1. Remove the check of the sender from `message_input`. Inbound case 3 must fail.
   2. Remove the check of the message type. Inbound case 4 must fail.
@@ -799,6 +856,10 @@ expected JSON.
   5. Make `is_current` accept each time stamp after `now_ms`. Inbound case 9 must fail.
   6. In `outgoing`, build a `Reply` without its relation. Outbound case 3 must fail.
   7. Make `link_input` give `Connected` for each sync that worked. Link case 3 must fail.
+  8. Make `link_input` give `Disconnected` for each sync that failed. Link case 3 must fail.
+  9. Remove the check of the sender from `reaction_input`. Inbound case 6 must fail.
+  10. Remove the check of the sender from `redaction_input`. Inbound case 7 must fail.
+  11. Show the access token in the `Debug` of `MatrixConfig`. Config case 1 must fail.
 * **Static Analysis & Linting**: `cargo fmt --all -- --check`,
   `cargo clippy --all-targets --all-features -- -D warnings`,
   `RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc --no-deps --all-features`,
