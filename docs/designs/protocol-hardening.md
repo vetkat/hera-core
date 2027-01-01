@@ -125,12 +125,13 @@ builds. `encode_response` and `encode_event` already return a `Result`. Their er
 `Frame`.
 
 **C2. A stream of digits is refused.** `frame_bounds` returns `FrameError::Oversize` when it has
-read more digits than `MAX_FRAME` has (7), also when no `{` has arrived. The limit is a constant
+read more digits than `MAX_FRAME` has (7), also when no `{` has arrived. It returns at the
+eighth digit and does not read the rest. The limit is a constant
 that a test compares with the digits of `MAX_FRAME`. A size with zeros in front that is longer
 than 7 digits is refused too; `encode_frame` never writes one.
 
 **C3. The size 0 is refused.** `frame_bounds` returns a new error, `FrameError::Empty`, for a
-size of 0, with any number of zeros. Before, it gave an empty payload, which breaks the rule
+size of 0, written with 1 to 7 zeros (more zeros give `Oversize`, by C2). Before, it gave an empty payload, which breaks the rule
 that a payload starts with `{`. The size 1 stays valid for the codec: its payload is `{`, which
 is not JSON, and the reader of the socket ends the connection for it as for any other payload
 that is not a request.
@@ -144,15 +145,23 @@ that is not a request.
 real result of `encode_response`. Today the router turns each encode error into
 `CloseConnection`. After this change, the router sends the failure response
 `response too large` in place of a response that is too large, and drops an event that is too
-large for that one subscriber. Another encode error still closes.
+large for that one subscriber. Another encode error still closes. A response carries the name
+of its request in `did`, and a plugin chooses that name, so the replacement could be too large
+again. So the replacement carries at most the first 64 characters of `did`. If it still cannot
+be encoded, the router closes the connection.
 
-**C6. Proofs.** The Kani harnesses that exist keep their results. Three are new, each with the
-unwind value 10:
+**C6. Proofs.** The Kani harnesses that exist keep their results. The checks of C1 move into a
+private function on bytes, `check_payload(&[u8])`, which `encode_frame` calls. The new harnesses
+are written like the ones that exist: arrays of a fixed size, printable ASCII bytes from the
+helper `ascii()`, and no UTF-8 check on input of any content.
 
-* For a text of 0 to 4 bytes with any content: `encode_frame` succeeds exactly when the text
-  starts with `{`, and then `frame_bounds` finds exactly that text.
-* For any number of zeros up to 7, followed by `{`: `frame_bounds` gives `Empty`.
-* For 8 digits of any value, followed by any two bytes: `frame_bounds` gives `Oversize`.
+* For an array of 4 printable ASCII bytes and a length of 0 to 4: `check_payload` succeeds
+  exactly when the length is not 0 and the first byte is `{` (unwind 8).
+* The round trip that exists, with the fixed text `{ab`, stays, and a second one with the text
+  `{` is new: `frame_bounds` finds exactly the text that `encode_frame` was given (unwind 8).
+* For 1 to 7 zeros, followed by `{`: `frame_bounds` gives `Empty` (unwind 12).
+* For 8 digits of any value, followed by any two bytes: `frame_bounds` gives `Oversize`
+  (unwind 12).
 
 `decode_frame` gets no harness. `docs/verification.md` records that a proof through it did not
 finish, because of the UTF-8 check on input of any content. It is a thin layer over
@@ -185,7 +194,8 @@ forgotten does nothing.
 R2 and R3 do not cover a close that the socket starts: a connection whose queue is full is
 closed with no word to the router, and its requests that were read before still reach the
 router as requests of an authenticated plugin, until `PluginDisconnected`. This stays in the
-Known limits.
+Known limits. The window is small: the task of the connection ends at once and drops what it
+reads later, so only the requests that already wait for the runtime are handled.
 
 **R4. `RouterState::rooms` is an allow-list.** A message, a reaction or a redaction in a room
 that is not in the list gives no action. Each request whose first parameter is a room
@@ -209,14 +219,16 @@ goes on the list of T15.
 ### The socket (#31)
 
 **S1. At most 64 connections.** `MAX_CONNECTIONS` = 64. The accept loop holds a semaphore with
-64 permits. It takes a permit before it starts the task of a connection, and the task gives the
+64 permits, as a local value: one server has one accept loop. It takes a permit before it starts the task of a connection, and the task gives the
 permit back when it ends. So the count is of tasks, and no burst of connections can pass the
 limit. With no permit free, the accept loop drops a new connection at once. It logs at `warn`
 when the limit is reached, once until a connection is accepted again. The router hears nothing
 of a dropped connection. A bot has a handful of plugins.
 
 **S2. The first request must come in 10 seconds.** `HELLO_TIMEOUT` = 10 seconds. The time starts
-when the runtime has taken `PluginConnected`. It is one fixed point in time, and bytes that
+when the socket has given `PluginConnected` to the channel of the runtime. A connection that
+waits for a full channel before that holds its place with no time limit; the channel is full
+only when the runtime does not keep up. It is one fixed point in time, and bytes that
 arrive do not move it. A connection that has not given one complete request by then ends, with
 the cause `NoFirstRequest`. After the first request there is no time limit: a plugin can be
 silent for days.
@@ -243,8 +255,8 @@ By `docs/versioning.md`, the wire protocol and the Rust API of `hera-proto` are 
 project is before 1.0.0, so these changes are allowed in a minor version. `CHANGELOG.md` names
 each under Changed:
 
-* the wire protocol: C2, C3, R1, R3, R4 (the error `room not allowed`, and the meaning of an
-  empty list of rooms), R5, R6, S1, S2, S3;
+* the wire protocol: C2, C3, C5 (the error `response too large`), R1, R3, R4 (the error
+  `room not allowed`, and the meaning of an empty list of rooms), R5, R6, S1, S2, S3;
 * the Rust API: the result of `encode_frame`, `EncodeError`, `FrameError::Empty`.
 
 ### The order of the work
@@ -398,12 +410,14 @@ list first.
 4. `frame_bounds` of `0{` and of `000{` gives `Empty`. Of `1{` it gives the payload `{`.
 5. `encode_response` of a response whose JSON is longer than `MAX_FRAME` gives
    `EncodeError::Frame(Oversize)` (compared with `matches!`).
-6. In the router: a response that is too large gives the failure response
-   `response too large` to the same connection and no `CloseConnection`. In the reader of the
-   socket: 8 digits give `Frame(Oversize)`.
+6. In the router: an unknown request whose name has `MAX_FRAME` - 60 bytes gives one failure
+   response `response too large` to the same connection, with a `did` of 64 characters, and no
+   `CloseConnection`. In the reader of the socket: 8 digits give `Frame(Oversize)`.
 
 The test `reader_refuses_digits_without_a_payload` of `socket.rs` goes, with `MAX_PREFIX` and
-`NoFrame`. `connection_ends_for_bytes_that_are_not_a_frame` keeps its result.
+`NoFrame`. `connection_ends_for_bytes_that_are_not_a_frame` uses `MAX_PREFIX` for its input; it
+gets 8 digits and keeps its result. Each caller of `encode_frame` in the tests of `socket.rs`
+and `frame.rs` follows the new `Result`.
 
 #### 3. `crates/hera-core/src/socket.rs` (Modify), pull request 3
 
