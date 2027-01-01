@@ -46,6 +46,8 @@ when the wire protocol is ready for that promise.
 These are out of scope for 0.1.0, as the plan says.
 
 - Scoping of the bot to a Matrix space.
+- Verus proofs of the router rules about the connections, for any number of connections. A trial
+  proved one rule; see Alternative A in [the proof design](docs/designs/proofs.md).
 - Calls from one plugin to another.
 - Plugin SDKs for languages other than Rust.
 - Plugins other than `ping`.

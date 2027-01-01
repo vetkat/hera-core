@@ -49,6 +49,8 @@ jobs:
   kani:
     needs: [ensure-image]
     runs-on: ubuntu-24.04
+    # A proof that does not end must not hold a runner for hours. A run takes about 6 minutes.
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: read
@@ -83,6 +85,15 @@ jobs:
           set +e
           cargo kani -p hera-proto -p hera-core 2>&1 | tee /tmp/kani.out
           rc=${PIPESTATUS[0]}
+
+          # A proof that is removed by mistake must not pass in silence. Raise the number when
+          # you add a harness: 11 in hera-proto, 8 in hera-core (docs/verification.md).
+          expected=19
+          verified="$(grep -c 'VERIFICATION:- SUCCESSFUL' /tmp/kani.out || true)"
+          if [ "$rc" -eq 0 ] && [ "$verified" -lt "$expected" ]; then
+            echo "error: $verified harnesses verified, expected at least $expected" | tee -a /tmp/kani.out
+            rc=1
+          fi
 
           # Build the report.
           report="$(grep -E 'Checking harness|VERIFICATION:- |Complete - ' /tmp/kani.out || tail -20 /tmp/kani.out)"
