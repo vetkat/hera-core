@@ -170,7 +170,7 @@ impl Config {
             .unwrap_or_else(|| DEFAULT_LISTEN_ADDR.to_owned())
             .parse()
             .map_err(|_| ConfigError::Invalid("HERA_LISTEN_ADDR", "not a socket address"))?;
-        // An empty prefix is a value of its own: each message is then a command.
+        // An empty prefix is a value of its own: it turns commands off.
         let command_prefix = match get("HERA_COMMAND_PREFIX") {
             Lookup::Absent => DEFAULT_COMMAND_PREFIX.to_owned(),
             Lookup::NotText => return Err(ConfigError::NotText("HERA_COMMAND_PREFIX")),
@@ -195,8 +195,7 @@ impl Config {
             warnings.push("HERA_ROOMS is empty: the bot works in no room".to_owned());
         }
         if self.command_prefix.is_empty() {
-            warnings
-                .push("HERA_COMMAND_PREFIX is empty: each message is read as a command".to_owned());
+            warnings.push("HERA_COMMAND_PREFIX is empty: commands are off".to_owned());
         }
         if !self.listen_addr.ip().is_loopback() {
             warnings.push(
@@ -425,7 +424,7 @@ mod tests {
         vars.insert("HERA_COMMAND_PREFIX", String::new());
         assert_eq!(
             read(&vars).unwrap().warnings(),
-            vec!["HERA_COMMAND_PREFIX is empty: each message is read as a command".to_owned()]
+            vec!["HERA_COMMAND_PREFIX is empty: commands are off".to_owned()]
         );
     }
 

@@ -56,7 +56,7 @@ fn token_accepted(configured: &[u8], given: &[u8]) -> bool {
 /// A plugin id is the first part of each property key of the plugin. A dot in the id would let
 /// plugin `a` reach the keys of plugin `a.b`. Kani proves that the key namespaces of two valid
 /// ids that differ have no key in common (`proofs::namespaces_of_two_plugins_are_apart`).
-fn valid_plugin_id(id: &[u8]) -> bool {
+pub(crate) fn valid_plugin_id(id: &[u8]) -> bool {
     !id.is_empty() && !id.contains(&b'.')
 }
 
@@ -111,7 +111,7 @@ const SHORT_DID: usize = 64;
 /// A response that is larger than a frame becomes the failure response `response too large`.
 /// The plugin chose the text of `did`, so that response carries only the start of it. The
 /// connection closes only if a response cannot be encoded at all.
-fn reply(id: u64, r: Response) -> Action {
+pub(crate) fn reply(id: u64, r: Response) -> Action {
     let encoded = match encode_response(&r) {
         Err(EncodeError::Frame(FrameError::Oversize)) => {
             // The cut is between characters: `chars` never splits one.

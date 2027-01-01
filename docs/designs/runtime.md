@@ -160,8 +160,8 @@ The rules:
 
 * A needed variable that is absent or empty is an error.
 * A variable that is not needed and is empty counts as absent. One exception:
-  `HERA_COMMAND_PREFIX` that is set and empty gives an empty prefix. Then the router reads
-  each message as a command. `warnings` reports it.
+  `HERA_COMMAND_PREFIX` that is set and empty gives an empty prefix. Then the router
+  dispatches no command. `warnings` reports it.
 * A value that is not UTF-8 is an error.
 * Spaces around an entry of a list are removed. An empty entry is dropped. One bad entry
   fails the configuration.
@@ -187,7 +187,7 @@ token `it must have 32 to 1024 printable ASCII characters, with no space, quote 
 The warnings, as `warnings` gives them:
 
 * `HERA_ROOMS is empty: the bot works in no room`
-* `HERA_COMMAND_PREFIX is empty: each message is read as a command`
+* `HERA_COMMAND_PREFIX is empty: commands are off`
 * `HERA_LISTEN_ADDR is not a loopback address: the plugin protocol has no encryption`
 
 ### The loop
@@ -261,13 +261,18 @@ disk, or a `keys` call over many keys, slows the loop.
 The function that builds the response is pure:
 
 ```rust
-fn property_response(did: &str, op: &PropertyOp, result: StoreResult, plugin_id: &str) -> Response;
+enum StoreResult { Done, Value(Option<String>), Keys(Vec<String>), Failed }
+enum MembersFailure { Busy, Failed }
+fn property_response(did: &str, result: StoreResult, plugin_id: &str) -> Response;
+fn members_response(did: &str, room: &str, result: Result<Vec<String>, MembersFailure>) -> Response;
 ```
 
 The loop owns the state, so it reads the plugin id of the connection there. If the connection
 is not in the state, the loop performs nothing for the action.
 
 ### The responses that the runtime builds
+
+The tests compare parsed JSON, so the order of the fields is not part of the rule.
 
 | Case | Frame payload |
 | --- | --- |
@@ -302,7 +307,7 @@ pairs it with its request by the room.
   input before `decide` takes it: the action is `hello`, and the id is the second parameter.
   The loop logs when the actions have `CloseConnection` for that connection. The id is text
   of a peer that did not prove the token. So the log shows it only when it passes
-  `valid_plugin_id`, has at most 64 characters and is not equal to the token, and the log
+  `valid_plugin_id`, has at most 64 characters (`char` values) and is not equal to the token, and the log
   prints it in quotes with control characters escaped. Otherwise the log shows `<invalid>`.
 * A dropped Matrix action, an error of the transport, an error of the store, at `warn`. These
   lines name the kind of action and the room. They never print an action, a value or the
@@ -319,7 +324,9 @@ The tests check `hello_plugin_id`. They do not read the log lines.
 3. Log each text of `Config::warnings()`.
 4. Open the property store. Connect the Matrix client. Bind the listener.
 5. Make the input channel (1024 entries) and the state with `Config::router_state`.
-6. Run and end when one ends: `run`, the sync (`run_sync`), the socket server, and the wait
+6. The binary has the name `hera` (a `[[bin]]` entry in the manifest of the crate). The
+   wait for signals needs the feature `signal` of `tokio`.
+7. Run and end when one ends: `run`, the sync (`run_sync`), the socket server, and the wait
    for SIGINT or SIGTERM. A container stops a process with SIGTERM, and a process with
    number 1 has no default action for it.
 
@@ -328,7 +335,8 @@ The tests check `hello_plugin_id`. They do not read the log lines.
 | SIGINT or SIGTERM | 0 | a log line at `info` |
 | An error of the configuration | 2 | the text of the `ConfigError` |
 | The store, the Matrix client or the listener does not start | 1 | the error |
-| The sync, the loop or the socket server ends | 1 | the error |
+| The sync ends | 1 | its error |
+| The loop or the socket server ends | 1 | a line that names the part |
 
 Code 2 tells the operator that a start again will not help.
 

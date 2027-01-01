@@ -40,6 +40,8 @@ pub mod input;
 pub mod matrix;
 /// The router: the function `decide`, which does no I/O.
 pub mod router;
+/// The runtime: the loop that calls the router and performs its actions.
+pub mod runtime;
 /// The plugin socket: the TCP server that plugins connect to.
 pub mod socket;
 /// The state of the router.
