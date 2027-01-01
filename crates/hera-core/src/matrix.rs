@@ -481,6 +481,42 @@ impl MatrixTransport for MatrixClient {
     }
 }
 
+// Run with `cargo kani -p hera-core` (see docs/verification.md).
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// The age rule: an event is current exactly when its time stamp is at most `MAX_AGE`
+    /// before or after the clock. For each pair of 64-bit values; no overflow.
+    #[kani::proof]
+    fn the_age_rule_is_the_distance_to_the_clock_on_both_sides() {
+        let (now_ms, event_ms): (u64, u64) = (kani::any(), kani::any());
+        let limit: u64 = 120_000;
+        assert!(MAX_AGE.as_millis() == 120_000);
+        let current = if now_ms >= event_ms {
+            now_ms - event_ms <= limit
+        } else {
+            event_ms - now_ms <= limit
+        };
+        assert!(is_current(now_ms, event_ms) == current);
+        assert!(is_current(now_ms, event_ms) == is_current(event_ms, now_ms));
+    }
+
+    /// One step of the link: an input comes exactly when the result of the sync differs from
+    /// the state of the link, and it names the new state. So over any number of syncs,
+    /// `Connected` and `Disconnected` take turns. All 4 inputs.
+    #[kani::proof]
+    fn a_link_input_comes_exactly_for_a_change_and_names_the_new_state() {
+        let (was_up, sync_ok): (bool, bool) = (kani::any(), kani::any());
+        match link_input(was_up, sync_ok) {
+            None => assert!(was_up == sync_ok),
+            Some(MatrixInput::Connected) => assert!(!was_up && sync_ok),
+            Some(MatrixInput::Disconnected) => assert!(was_up && !sync_ok),
+            Some(_) => assert!(false),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

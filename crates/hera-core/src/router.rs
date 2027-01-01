@@ -1,9 +1,10 @@
 use crate::action::{Action, MatrixAction, PropertyOp};
 use crate::input::{Input, MatrixInput};
-use crate::state::{CommandReg, Connection, RouterState};
+use crate::state::{CommandReg, ConnId, Connection, RouterState};
 use hera_proto::frame::FrameError;
 use hera_proto::message::{encode_event, encode_response, EncodeError, Event, Request, Response};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// Pure decision function. Mutates `state`; performs NO I/O.
 ///
@@ -22,12 +23,76 @@ pub fn decide(state: &mut RouterState, input: Input) -> Vec<Action> {
         Input::PluginRequest(id, req) => decide_request(state, id, req),
         Input::Matrix(m) => decide_matrix(state, m),
     };
-    for action in &actions {
+    forget_closed(&mut state.connections, &actions);
+    actions
+}
+
+/// Removes each connection that `actions` asks to close.
+fn forget_closed(connections: &mut BTreeMap<ConnId, Connection>, actions: &[Action]) {
+    for action in actions {
         if let Action::CloseConnection(id) = action {
-            state.connections.remove(id);
+            connections.remove(id);
         }
     }
-    actions
+}
+
+/// Tells if a connection other than `me` has the plugin id `want`.
+fn plugin_id_in_use(connections: &BTreeMap<ConnId, Connection>, me: ConnId, want: &str) -> bool {
+    connections
+        .iter()
+        .any(|(other, conn)| *other != me && conn.plugin_id.as_deref() == Some(want))
+}
+
+/// A plugin id is valid when it is not empty and has no dot.
+///
+/// A plugin id is the first part of each property key of the plugin. A dot in the id would let
+/// plugin `a` reach the keys of plugin `a.b`. Kani proves that the key namespaces of two valid
+/// ids that differ have no key in common (`proofs::namespaces_of_two_plugins_are_apart`).
+fn valid_plugin_id(id: &[u8]) -> bool {
+    !id.is_empty() && !id.contains(&b'.')
+}
+
+/// The full key of a plugin: its id, a dot and the key of the plugin.
+///
+/// It is built without `format!`, so that Kani can check it.
+fn namespaced_key(plugin_id: &str, key: &str) -> String {
+    let mut full = String::with_capacity(plugin_id.len() + 1 + key.len());
+    full.push_str(plugin_id);
+    full.push('.');
+    full.push_str(key);
+    full
+}
+
+/// Tells if the key `full` is in the namespace of `plugin_id`: it starts with the id and a dot.
+/// Only the proofs and the tests use it: it states the rule that they check.
+#[cfg(any(test, kani))]
+fn in_namespace(full: &[u8], plugin_id: &[u8]) -> bool {
+    full.len() > plugin_id.len()
+        && full.starts_with(plugin_id)
+        && full.get(plugin_id.len()) == Some(&b'.')
+}
+
+/// What to do with a command for one plugin that registered it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommandVerdict {
+    /// The command is not for this room: do nothing.
+    Skip,
+    /// The command is for admins and the sender is not one: refuse.
+    Deny,
+    /// Send the command to the plugin.
+    Dispatch,
+}
+
+/// The rule for one command registration. `in_rooms`: the registration has no list of rooms, or
+/// the room of the message is in it. The room check comes before the admin check.
+fn command_verdict(in_rooms: bool, admin_only: bool, sender_is_admin: bool) -> CommandVerdict {
+    if !in_rooms {
+        CommandVerdict::Skip
+    } else if admin_only && !sender_is_admin {
+        CommandVerdict::Deny
+    } else {
+        CommandVerdict::Dispatch
+    }
 }
 
 /// The most characters of `did` in the response that stands in for one that is too large.
@@ -80,18 +145,13 @@ fn decide_hello(state: &mut RouterState, id: u64, req: Request) -> Vec<Action> {
     // would let plugin `a` reach the keys of plugin `a.b`, so such an id is refused.
     if state.plugin_token.is_empty()
         || token != state.plugin_token
-        || plugin_id.is_empty()
-        || plugin_id.contains('.')
+        || !valid_plugin_id(plugin_id.as_bytes())
     {
         return vec![Action::CloseConnection(id)];
     }
     // One connection for each plugin id, and the first one stays: a second process with the same
     // id cannot push a plugin out. The id is free again when its connection ends.
-    let in_use = state
-        .connections
-        .iter()
-        .any(|(other, conn)| *other != id && conn.plugin_id.as_deref() == Some(plugin_id));
-    if in_use {
+    if plugin_id_in_use(&state.connections, id, plugin_id) {
         return vec![Action::CloseConnection(id)];
     }
     if let Some(conn) = state.connections.get_mut(&id) {
@@ -291,7 +351,7 @@ fn decide_property(state: &RouterState, id: u64, req: &Request) -> Vec<Action> {
     else {
         return fail(id, "property", "not authenticated");
     };
-    let namespaced = |key: &str| format!("{plugin_id}.{key}");
+    let namespaced = |key: &str| namespaced_key(plugin_id, key);
     // A key must not be empty: `<plugin_id>.` is the prefix of the namespace, not a key in it.
     let key = str_param(req, 1).filter(|k| !k.is_empty());
     let op = match (str_param(req, 0), key) {
@@ -405,20 +465,20 @@ fn dispatch_command(
         let Some(reg) = conn.commands.get(keyword) else {
             continue;
         };
-        if let Some(rooms) = &reg.rooms {
-            if !rooms.contains(room) {
+        let in_rooms = reg.rooms.as_ref().is_none_or(|rooms| rooms.contains(room));
+        match command_verdict(in_rooms, reg.admin_only, admin) {
+            CommandVerdict::Skip => continue,
+            CommandVerdict::Deny => {
+                if !denied_emitted {
+                    out.push(Action::Matrix(MatrixAction::Message {
+                        room: room.to_owned(),
+                        body: "permission denied".into(),
+                    }));
+                    denied_emitted = true;
+                }
                 continue;
             }
-        }
-        if reg.admin_only && !admin {
-            if !denied_emitted {
-                out.push(Action::Matrix(MatrixAction::Message {
-                    room: room.to_owned(),
-                    body: "permission denied".into(),
-                }));
-                denied_emitted = true;
-            }
-            continue;
+            CommandVerdict::Dispatch => {}
         }
         let ev = Event {
             event: "COMMAND".into(),
@@ -529,6 +589,93 @@ fn decide_matrix(state: &mut RouterState, m: MatrixInput) -> Vec<Action> {
         }
         MatrixInput::Connected => broadcast(state, "CONNECT"),
         MatrixInput::Disconnected => broadcast(state, "DISCONNECT"),
+    }
+}
+
+// Run with `cargo kani -p hera-core` (CI does this; see docs/verification.md). Each harness checks
+// one small function for each input within its bound. The tests below show that `decide` uses
+// these functions; `the_safety_rules_hold_in_every_reachable_state` checks the rules on `decide`
+// itself.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// `valid_plugin_id` is exactly "not empty and no dot", for each id of 0 to 4 bytes.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn a_valid_plugin_id_is_not_empty_and_has_no_dot() {
+        let bytes: [u8; 4] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        let id = &bytes[..len];
+        let mut has_dot = false;
+        let mut i = 0;
+        while i < len {
+            has_dot |= bytes[i] == b'.';
+            i += 1;
+        }
+        assert!(valid_plugin_id(id) == (len > 0 && !has_dot));
+    }
+
+    /// No key is in the namespaces of two valid plugin ids that differ. So a key or a prefix
+    /// that the router builds for one plugin never names a key of another plugin.
+    /// Ids of 1 to 4 bytes and keys of 0 to 8 bytes, of any value.
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn namespaces_of_two_plugins_are_apart() {
+        let (a, b): ([u8; 4], [u8; 4]) = (kani::any(), kani::any());
+        let full: [u8; 8] = kani::any();
+        let (la, lb, lf): (usize, usize, usize) = (kani::any(), kani::any(), kani::any());
+        kani::assume(la <= 4 && lb <= 4 && lf <= 8);
+        let (a, b, full) = (&a[..la], &b[..lb], &full[..lf]);
+        kani::assume(valid_plugin_id(a) && valid_plugin_id(b) && a != b);
+        assert!(!(in_namespace(full, a) && in_namespace(full, b)));
+    }
+
+    /// A printable ASCII byte: text of such bytes is valid UTF-8 with no check.
+    fn ascii() -> u8 {
+        let byte: u8 = kani::any();
+        kani::assume((0x20..0x7f).contains(&byte));
+        byte
+    }
+
+    /// `namespaced_key` gives the id, a dot and the key: a key in the namespace of the id.
+    /// Ids and keys of 0 to 2 printable ASCII bytes.
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn a_namespaced_key_is_in_the_namespace_of_its_plugin() {
+        let (p, k) = ([ascii(), ascii()], [ascii(), ascii()]);
+        let (lp, lk): (usize, usize) = (kani::any(), kani::any());
+        kani::assume(lp <= 2 && lk <= 2);
+        let (Ok(plugin_id), Ok(key)) = (
+            core::str::from_utf8(&p[..lp]),
+            core::str::from_utf8(&k[..lk]),
+        ) else {
+            return;
+        };
+        let full = namespaced_key(plugin_id, key);
+        let full = full.as_bytes();
+        assert!(full.len() == lp + 1 + lk);
+        assert!(in_namespace(full, &p[..lp]));
+        assert!(&full[lp + 1..] == &k[..lk]);
+    }
+
+    /// A command for admins is never sent when the sender is not an admin, and a command
+    /// outside its rooms gives nothing, also no refusal. All 8 inputs.
+    #[kani::proof]
+    fn a_command_for_admins_is_never_sent_to_a_plugin_for_a_non_admin() {
+        let (in_rooms, admin_only, sender_is_admin): (bool, bool, bool) =
+            (kani::any(), kani::any(), kani::any());
+        let verdict = command_verdict(in_rooms, admin_only, sender_is_admin);
+        if admin_only && !sender_is_admin {
+            assert!(verdict != CommandVerdict::Dispatch);
+        }
+        if !in_rooms {
+            assert!(verdict == CommandVerdict::Skip);
+        }
+        if in_rooms && (sender_is_admin || !admin_only) {
+            assert!(verdict == CommandVerdict::Dispatch);
+        }
     }
 }
 
@@ -1462,14 +1609,22 @@ mod tests {
         // A property key is in the namespace of the plugin of the connection.
         for action in actions {
             if let Action::Property { conn, op, .. } = action {
-                let plugin_id = before.connections[conn].plugin_id.clone().unwrap();
+                let plugin_id = before
+                    .connections
+                    .get(conn)
+                    .and_then(|conn| conn.plugin_id.clone())
+                    .unwrap_or_default();
                 let key = match op {
                     PropertyOp::Get { key }
                     | PropertyOp::Delete { key }
                     | PropertyOp::Set { key, .. } => key,
                     PropertyOp::Keys { prefix } => prefix,
                 };
-                assert!(key.starts_with(&format!("{plugin_id}.")), "{context}");
+                assert!(valid_plugin_id(plugin_id.as_bytes()), "{context}");
+                assert!(
+                    in_namespace(key.as_bytes(), plugin_id.as_bytes()),
+                    "{context}"
+                );
             }
         }
         // A request of a connection that is not authenticated has no effect outside that
