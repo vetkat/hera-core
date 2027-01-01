@@ -201,6 +201,10 @@ impl PluginSocket for Writers {
 /// take yet; 256 frames can wait for the plugin; the write of one frame has 10 seconds. A
 /// connection that goes over a limit ends.
 ///
+/// The limits for a peer that has not made a request: at most 64 connections exist at one
+/// time, and one more is dropped when it arrives; the first complete request must come within
+/// 10 seconds; the payload of the first frame is at most 4096 bytes.
+///
 /// A copy of a server shares the numbers and the table of connections.
 #[derive(Debug, Clone)]
 pub struct SocketServer {

@@ -428,6 +428,8 @@ and stops in a buffer. `FramedRead` then gives a stream of frames.
   plugins reach. The plan has that rule under Task 16, the task for deployment; T10 adds the
   reason there. [Issue #31](https://github.com/vetkat/hera-core/issues/31) holds a
   limit on the number of connections, and a time limit and a size limit for the first frame.
+  *Built on 2027-01-01: 64 connections, 10 seconds and 4096 bytes. See the
+  [protocol hardening](protocol-hardening.md).*
 * **Requests after a close.** *Decided on 2027-01-01 by the
   [protocol hardening](protocol-hardening.md): the router forgets a connection when it asks for
   its close, and handles nothing of it after that. The text below is the state before.*
