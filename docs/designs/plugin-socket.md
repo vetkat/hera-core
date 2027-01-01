@@ -560,7 +560,8 @@ tokio = { workspace = true, features = ["test-util"] }
   `Writers` and `SocketServer` state the limits: 256 frames, 10 seconds, and 32 + `MAX_FRAME`
   bytes.
 
-The loop of `serve`, as a sketch:
+The loop of `serve`, as a sketch. The code has the loop in a function of its own, `exchange`,
+which returns the cause:
 
 ```rust
 let mut chunk = vec![0u8; READ_CHUNK];

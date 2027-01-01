@@ -12,16 +12,23 @@ of these itself. `state.rs`, `input.rs` and `action.rs` hold the types.
 `store.rs` holds its two implementations: `SqliteStore` for production and `MemStore` for tests.
 Nothing connects the store to the router yet.
 
-The runtime, the socket server and the Matrix transport are not in this directory yet. The tasks
-T10 to T12 in [ROADMAP.md](../../../ROADMAP.md) add them. The design of the store is in
-[docs/designs/property-store.md](../../../docs/designs/property-store.md).
+`socket.rs` holds the plugin socket. `SocketServer` accepts TCP connections, gives each a number,
+turns the bytes of a plugin into `Input` values and sends them into a channel. `Writers` is the
+table of open connections; it implements the trait `PluginSocket` of `traits.rs`, which the
+runtime will use to send a frame to a plugin or to close a connection. Nothing connects the socket
+to the router yet.
+
+The runtime and the Matrix transport are not in this directory yet. The tasks T11 and T12 in
+[ROADMAP.md](../../../ROADMAP.md) add them. The designs are in
+[docs/designs/property-store.md](../../../docs/designs/property-store.md) and
+[docs/designs/plugin-socket.md](../../../docs/designs/plugin-socket.md).
 
 ## Interface
 
 `lib.rs`
 
-- `pub mod action`, `pub mod input`, `pub mod router`, `pub mod state`, `pub mod store`,
-  `pub mod traits`. The crate root re-exports nothing.
+- `pub mod action`, `pub mod input`, `pub mod router`, `pub mod socket`, `pub mod state`,
+  `pub mod store`, `pub mod traits`. The crate root re-exports nothing.
 
 `router.rs`
 
@@ -36,7 +43,8 @@ T10 to T12 in [ROADMAP.md](../../../ROADMAP.md) add them. The design of the stor
 
 `input.rs`
 
-- `pub enum Input { PluginConnected(ConnId), PluginDisconnected(ConnId), PluginRequest(ConnId, Request), Matrix(MatrixInput) }`
+- `pub enum Input { PluginConnected(ConnId), PluginDisconnected(ConnId), PluginRequest(ConnId, Request), Matrix(MatrixInput) }`.
+  `Input` and `MatrixInput` implement `Debug` and `PartialEq`.
 - `pub enum MatrixInput { Message { room, sender, body, event_id, formatted_html, thread_root }, Reaction { room, sender, target_event_id, emoji }, Redaction { room, sender, redacted_event_id }, Connected, Disconnected }`
 
 `action.rs`
@@ -52,6 +60,17 @@ T10 to T12 in [ROADMAP.md](../../../ROADMAP.md) add them. The design of the stor
   - `set(&self, key: &str, value: &str) -> anyhow::Result<()>`
   - `delete(&self, key: &str) -> anyhow::Result<()>`
   - `keys(&self, prefix: &str) -> anyhow::Result<Vec<String>>`
+- `pub trait PluginSocket: Send + Sync`, with methods that return at once and give no error:
+  - `send(&self, conn: ConnId, frame: Vec<u8>)`
+  - `close(&self, conn: ConnId)`
+
+`socket.rs`
+
+- `pub struct SocketServer`, with `Clone`. A copy shares the numbers and the table.
+  - `SocketServer::new(inbound: mpsc::Sender<Input>) -> Self`
+  - `SocketServer::writers(&self) -> Writers`
+  - `SocketServer::run(self, listener: TcpListener)`, asynchronous. It never returns.
+- `pub struct Writers`, with `Clone` and `Default`. It implements `PluginSocket`.
 
 `store.rs`
 
@@ -112,6 +131,20 @@ and `DISCONNECT`.
   cases in `store.rs` and a random comparison of `SqliteStore` with `MemStore` check this.
 - `PropertyStore::delete` of a key that does not exist succeeds.
 - The store does not know about plugins. The router adds `<plugin_id>.` to each key.
+- For each connection the socket sends one `PluginConnected`, then each request in the order of
+  the plugin, then one `PluginDisconnected`, and nothing after that. The connection is in the
+  table of `Writers` before `PluginConnected` is sent (`SocketServer::serve`).
+- Frames for one connection are written in the order of the `send` calls.
+- `send` and `close` never wait. A `send` to a connection that does not exist, and a `close` of
+  one, do nothing.
+- The limits of one connection: the reader holds at most 32 + `MAX_FRAME` bytes and one read of
+  8 KiB; more than 32 bytes with no `{` end the connection; 256 frames can wait for the plugin,
+  and one frame more closes the connection; the write of one frame has 10 seconds.
+- A close by the core, from `close` or from a full queue, drops the frames in the queue and the
+  bytes that are read after it.
+- Bytes that are not a frame, and a payload that is not a request, end the connection with no
+  response.
+- The socket never logs bytes of a frame. The first frame of a plugin holds the token.
 - Lints: `#![deny(missing_docs)]` in `lib.rs`; the workspace lints forbid `unsafe` and deny
   `unwrap`, `expect`, `panic!`, `todo!` and `unimplemented!`.
 
@@ -126,6 +159,18 @@ Known limits. The code does not check these:
 - With an empty `command_prefix`, each message that is not blank is read as a command.
 - `RouterState::config` must hold no secrets, because each authenticated plugin can read every
   entry. Only a doc comment says so.
+- Nothing limits the number of connections, and a connection that sends nothing stays open. A
+  peer without the token can send a frame of 1 MiB, which the core holds and parses
+  ([#31](https://github.com/vetkat/hera-core/issues/31)).
+- The queue of a connection is bounded in frames, not in bytes. The socket does not check the size
+  of a frame that it writes.
+- After the core closed a connection, the router keeps it until `PluginDisconnected`. Requests
+  that were read before the close are still handled
+  ([#32](https://github.com/vetkat/hera-core/issues/32)).
+- A connection ends at once after a close, except that a write in progress can take 10 seconds
+  and that the task can wait for the runtime to take requests. The last frames before a close can
+  be lost.
+- The branch of `SocketServer::run` for an error of `accept` has no test.
 
 ## Side Effects
 
@@ -137,7 +182,15 @@ Known limits. The code does not check these:
   authentication, their subscriptions and their commands.
 - Writes to plugin sockets, Matrix sends, property-store operations, member lookups and
   connection closes are returned as `Action` values. The caller performs them.
+- `SocketServer::run` accepts TCP connections on the listener that the caller gives it, and starts
+  one tokio task for each. A task reads and writes its connection and sends `Input` values into
+  the inbound channel. When that channel is full, the task waits and reads no more.
+- The socket is the first code of the crate that logs, with `tracing`: a connect and a disconnect
+  with its cause at `info`, a full queue and an error of `accept` at `warn`.
 
 ## Verification
 
 - Run: `cargo test -p hera-core`
+- The tests of a connection in `socket.rs` use in-memory streams and the paused clock of tokio.
+  One test, `listener_accepts_a_plugin`, binds `127.0.0.1:0`: it is the one test on the loopback
+  interface and the real clock, because issue #3 asks for it and nothing else runs `run`.

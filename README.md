@@ -20,8 +20,9 @@ run renders a per-proof report on its Actions page. See [`docs/verification.md`]
 Hera is a Matrix bot with a small core and plugins in any language. A plugin connects to the core
 and sends requests in the wire protocol of `hera-proto`. The router in `hera-core` takes each
 plugin request and each Matrix event, and returns a list of actions. A runtime performs the
-actions. The property store keeps the state of plugins. The runtime and the Matrix transport are
-not written yet; [ROADMAP.md](ROADMAP.md) lists them as T10 to T16.
+actions. The property store keeps the state of plugins. The plugin socket accepts the connections
+of plugins. The runtime and the Matrix transport are not written yet;
+[ROADMAP.md](ROADMAP.md) lists them as T11 to T16.
 
 Each directory with source code has a `README.md` with its interface, its invariants and its side
 effects.
@@ -29,15 +30,15 @@ effects.
 ## Subdirectories & System Boundaries
 
 - crates: [crates/README.md](./crates/README.md) - the two crates of the workspace, `hera-proto`
-  (wire protocol) and `hera-core` (router).
+  (wire protocol) and `hera-core` (router, property store and plugin socket).
 - tools: [tools/README.md](./tools/README.md) - the bash scripts that check the version, the
   changelog and the title of a pull request.
 - docs: design rules, the versioning rules and the verification guide. It holds no source code.
 
 ## Global Invariants
 
-- The router performs no I/O. It returns each effect as an `Action`. The property store is the one
-  part of `crates/` that does I/O.
+- The router performs no I/O. It returns each effect as an `Action`. The property store and the
+  plugin socket are the parts of `crates/` that do I/O.
 - No `unsafe`, and no `unwrap`, `expect`, `panic!`, `todo!` or `unimplemented!` outside tests. The
   workspace lints in `Cargo.toml` enforce this.
 - A plugin reaches only the property keys that start with its own plugin id and a dot.
@@ -48,6 +49,8 @@ effects.
 
 - `SqliteStore` reads and writes one SQLite file. Nothing opens it until the runtime (T12)
   exists.
+- `SocketServer` accepts TCP connections, reads and writes them, starts one task for each, and
+  writes log lines. Nothing starts it until the runtime (T12) exists.
 - The scripts in `tools/` read `Cargo.toml`, `CHANGELOG.md` and the crate manifests, and write no
   files.
 

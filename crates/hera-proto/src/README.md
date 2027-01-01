@@ -78,7 +78,8 @@ Known limits. The code does not check these:
 - Decoding checks only the first byte `{` of the payload. It does not check that the payload is
   JSON. A declared size of `0` followed by `{` gives an empty payload.
 - `Oversize` is reported only when the `{` after the digits has arrived. A buffer that holds only
-  digits gives `Ok(None)`, whatever its length.
+  digits gives `Ok(None)`, whatever its length. The plugin socket of `hera-core` ends a connection
+  that sends more than 32 bytes with no `{`.
 - `Response::with` accepts the keys `did`, `success` and `error`, which are also fields of the
   struct.
 - No harness covers `decode_frame` or `message.rs`.
