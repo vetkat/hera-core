@@ -1,5 +1,14 @@
+use crate::state::ConnId;
+use crate::store::locked;
+use crate::traits::PluginSocket;
 use hera_proto::frame::{frame_bounds, FrameError};
 use hera_proto::message::Request;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
+
+/// The number of frames that can wait for one plugin. A frame more closes the connection.
+const OUTBOUND_QUEUE: usize = 256;
 
 /// The most bytes that can stand in front of the `{` of a frame: the digits of the size, with
 /// room for zeros in front.
@@ -63,6 +72,53 @@ impl FrameReader {
                 Ok(None)
             }
         }
+    }
+}
+
+/// The sending ends of the outbound queues, by connection.
+type Table = HashMap<ConnId, mpsc::Sender<Vec<u8>>>;
+
+/// The table of open connections: what the runtime uses to reach a plugin.
+///
+/// Each connection has a queue of at most 256 frames. [`PluginSocket::send`] never waits: when
+/// the queue of a connection is full, the plugin is too slow, and the connection is closed. A
+/// copy of a `Writers` value shares the table.
+#[derive(Debug, Clone, Default)]
+pub struct Writers {
+    table: Arc<Mutex<Table>>,
+}
+
+impl Writers {
+    /// Makes the queue of a new connection and gives its receiving end.
+    fn register(&self, conn: ConnId) -> mpsc::Receiver<Vec<u8>> {
+        let (sender, receiver) = mpsc::channel(OUTBOUND_QUEUE);
+        locked(&self.table).insert(conn, sender);
+        receiver
+    }
+}
+
+impl PluginSocket for Writers {
+    fn send(&self, conn: ConnId, frame: Vec<u8>) {
+        let mut table = locked(&self.table);
+        let Some(sender) = table.get(&conn) else {
+            return;
+        };
+        match sender.try_send(frame) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                // The plugin does not take its frames. Waiting would stop the runtime, and
+                // dropping one frame would leave a hole in the stream, so the connection goes.
+                table.remove(&conn);
+                tracing::warn!(conn, "the queue of the plugin is full; closing the connection");
+            }
+            // The task of the connection has ended and removes the entry itself.
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
+        }
+    }
+
+    fn close(&self, conn: ConnId) {
+        // Dropping the sending end tells the task of the connection to stop.
+        locked(&self.table).remove(&conn);
     }
 }
 
@@ -205,6 +261,39 @@ mod tests {
         }
         reader.extend(&frame(&hello()));
         assert_eq!(reader.next_request(), Ok(Some(hello())));
+    }
+
+    #[test]
+    fn writers_close_a_connection_whose_queue_is_full() {
+        let writers = Writers::default();
+        let mut receiver = writers.register(1);
+        for number in 0..OUTBOUND_QUEUE {
+            writers.send(1, vec![number as u8]);
+        }
+        assert_eq!(receiver.len(), OUTBOUND_QUEUE);
+        assert!(!receiver.is_closed());
+
+        writers.send(1, b"one too many".to_vec());
+        assert!(locked(&writers.table).is_empty());
+        assert!(receiver.is_closed());
+        for number in 0..OUTBOUND_QUEUE {
+            assert_eq!(receiver.blocking_recv(), Some(vec![number as u8]));
+        }
+        assert_eq!(receiver.blocking_recv(), None);
+    }
+
+    #[test]
+    fn writers_ignore_a_connection_that_does_not_exist() {
+        let writers = Writers::default();
+        writers.send(9, b"frame".to_vec());
+        writers.close(9);
+        assert!(locked(&writers.table).is_empty());
+
+        let receiver = writers.register(1);
+        writers.close(1);
+        writers.close(1);
+        assert!(locked(&writers.table).is_empty());
+        assert!(receiver.is_closed());
     }
 
     /// xorshift64: a small generator of pseudo-random numbers. The same start gives the same run.
