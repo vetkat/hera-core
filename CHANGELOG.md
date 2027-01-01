@@ -59,8 +59,8 @@ An entry describes a change that a plugin author or an operator of the bot can s
 - The router handles nothing of a connection after it asked to close it. Before, a correct
   `hello` that came in the same packet as a refused one got a success response
   ([design](docs/designs/protocol-hardening.md)).
-- One connection for each plugin id. When a plugin sends a correct `hello` with an id that
-  another connection has, the core closes that other connection.
+- One connection for each plugin id. A `hello` with an id that another connection has is
+  refused, and the core closes the new connection. The first connection stays.
 - A second `hello` on a connection gets the error `already authenticated`, not `unknown request`.
 - The list of rooms of the bot is an allow-list. A plugin gets no event of another room, and a
   request `message`, `message_formatted`, `reply`, `react`, `redact` or `members` for another
