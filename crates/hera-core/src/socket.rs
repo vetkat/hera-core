@@ -83,7 +83,7 @@ impl FrameReader {
     fn next_request(&mut self) -> Result<Option<Request>, ReadError> {
         match frame_bounds(&self.buf)? {
             Some((start, end)) => {
-                if !self.gave_request && end - start > MAX_FIRST_FRAME {
+                if !self.gave_request && first_frame_too_large(Some(end - start), 0) {
                     return Err(ReadError::FirstFrameTooLarge);
                 }
                 let request: Option<Request> = self
@@ -110,7 +110,7 @@ impl FrameReader {
                 // more bytes and no complete frame, the first frame is too large, however the
                 // peer split it. The complete frame is checked above, so the answer is the same
                 // for each split.
-                if !self.gave_request && self.buf.len() > MAX_SIZE_DIGITS + MAX_FIRST_FRAME {
+                if !self.gave_request && first_frame_too_large(None, self.buf.len()) {
                     return Err(ReadError::FirstFrameTooLarge);
                 }
                 Ok(None)
@@ -136,6 +136,25 @@ fn keep_alive(stream: &TcpStream) {
         .with_retries(KEEPALIVE_PROBES);
     if let Err(error) = SockRef::from(stream).set_tcp_keepalive(&keepalive) {
         tracing::warn!(%error, "cannot turn on keepalive for a plugin connection");
+    }
+}
+
+/// The size rule for the first frame of a connection.
+///
+/// `complete`: the size of the payload, when the buffer starts with a complete frame; `buffered`
+/// is then not used. If not, `buffered` is the number of bytes in the buffer, without line ends
+/// at its front: they are the start of one frame.
+///
+/// A complete frame is too large when its payload is over [`MAX_FIRST_FRAME`]. A frame that is
+/// not complete is too large when the buffer holds more bytes than the largest frame that is
+/// accepted: [`MAX_SIZE_DIGITS`] digits and [`MAX_FIRST_FRAME`] bytes. Kani proves that the
+/// second rule never refuses a part of a frame that the first rule accepts
+/// (`proofs::no_part_of_an_accepted_first_frame_is_refused`). So the answer for a frame does
+/// not depend on how the peer splits it.
+fn first_frame_too_large(complete: Option<usize>, buffered: usize) -> bool {
+    match complete {
+        Some(payload) => payload > MAX_FIRST_FRAME,
+        None => buffered > MAX_SIZE_DIGITS + MAX_FIRST_FRAME,
     }
 }
 
@@ -410,6 +429,28 @@ impl SocketServer {
                     return Cause::NoFirstRequest;
                 }
             }
+        }
+    }
+}
+
+// Run with `cargo kani -p hera-core` (see docs/verification.md).
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// A frame has `digits` bytes of size and `payload` bytes of payload. If the complete frame
+    /// is accepted, no shorter part of it is refused: each number of bytes below its length.
+    /// And a complete frame is refused exactly when its payload is over the limit.
+    #[kani::proof]
+    fn no_part_of_an_accepted_first_frame_is_refused() {
+        let (digits, payload, part): (usize, usize, usize) =
+            (kani::any(), kani::any(), kani::any());
+        kani::assume((1..=MAX_SIZE_DIGITS).contains(&digits));
+        kani::assume(payload <= hera_proto::frame::MAX_FRAME);
+        assert!(first_frame_too_large(Some(payload), part) == (payload > MAX_FIRST_FRAME));
+        kani::assume(part < digits + payload);
+        if !first_frame_too_large(Some(payload), 0) {
+            assert!(!first_frame_too_large(None, part));
         }
     }
 }
