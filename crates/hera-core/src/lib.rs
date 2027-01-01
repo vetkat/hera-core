@@ -14,6 +14,8 @@ pub mod action;
 pub mod input;
 /// The pure command/event decision function.
 pub mod router;
+/// The plugin socket: the TCP server that plugins connect to.
+pub mod socket;
 /// The router's mutable state types.
 pub mod state;
 /// The property store: a SQLite implementation and an in-memory one.

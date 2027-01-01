@@ -5,9 +5,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Takes the lock, also when it is poisoned.
 ///
-/// Each store method does one map operation or one SQL statement under the lock, so no rule of a
-/// store spans two steps that a panic could separate. The data of a poisoned lock is safe to use.
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+/// Each caller does one map operation or one SQL statement under the lock, so no rule of the data
+/// spans two steps that a panic could separate. The data of a poisoned lock is safe to use.
+pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
