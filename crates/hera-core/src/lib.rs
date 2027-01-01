@@ -12,6 +12,8 @@
 pub mod action;
 /// Events fed into the router.
 pub mod input;
+/// The Matrix transport: the rules for events and actions, and the client on `matrix-sdk`.
+pub mod matrix;
 /// The pure command/event decision function.
 pub mod router;
 /// The plugin socket: the TCP server that plugins connect to.
