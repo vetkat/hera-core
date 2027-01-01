@@ -80,15 +80,13 @@ three decide how the bot behaves when a plugin is slow, faulty or hostile.
 
 ## Open Questions
 
-* **The test on a real listener.** The project rule says no real network in tests. Issue #3 asks
-  for a test on an ephemeral listener, and without one no test runs `run`. This design keeps one
-  such test on `127.0.0.1:0`, as the one named exception. It uses the loopback interface of the
-  machine and the real clock. Each wait in it has a limit of 10 seconds, so a fault fails the test
-  and does not hang it. The other choice is to cut the test. Then `run` has no test until T14.
-  T14 is the reference plugin, and its test of the full loop uses a real socket. The maintainer
-  decides in the pull request that adds the code. If the maintainer cuts the test, `run` stays,
-  and the Risks entry and the README say that it has no test. If the maintainer keeps it, the
-  maintainer records the exception in `CLAUDE.md`.
+* **The test on a real listener.** Resolved on 2027-01-01: the maintainer asked to remove the
+  exception. The first version of this design kept one test on `127.0.0.1:0`, because issue #3
+  asks for it and nothing else ran `run`. Now the loop of `run` is in a private function,
+  `accept_loop`, that takes any source of connections. Two tests drive it with in-memory streams
+  and the paused clock: one for connections, one for an error of `accept`. `run` only joins a
+  `TcpListener` to `accept_loop`, and no test calls `run`. Where this document names the listener
+  test below, read these two tests.
 
 ## Critical User Journeys (CUJs)
 
@@ -456,15 +454,16 @@ and stops in a buffer. `FramedRead` then gives a stream of frames.
   a response can be large, and a plugin gets one response for each request. T12 must give the
   socket no frame larger than `MAX_FRAME` plus its size digits; T10 adds that rule to the plan
   under Task 12. Issue #31 holds the bound in bytes.
-* **The test on a real listener.** See Open Questions. All behavior of a connection is tested in
-  memory. The listener test needs no network outside the machine and no fixed port. It cannot
-  make `accept` fail, so the branch "log, wait, go on" of `run` has no test.
+* **No test on a real listener.** See Open Questions. All behavior of a connection and of the
+  accept loop is tested in memory, with the branch "log, wait, go on". The one line that joins a
+  `TcpListener` to the loop has no test until T14, whose test of the full loop uses a real
+  socket.
 * **Frames before a close are lost.** `close` drops the queue, and TCP can reset a connection
   that is closed with unread bytes. So a plugin cannot count on a frame that the core gave just
   before a close. *Mitigation*: accepted, see Alternative H.
 * **Virtual time in tests.** The connection cases use the paused clock of tokio
   (`start_paused`), which needs the feature `test-util` as a development dependency. No test of
-  a connection waits in real time. The listener test is the exception (see Open Questions).
+  a connection waits in real time.
 * **Rollout and rollback.** Nothing uses the socket until T12, so this change has no effect on a
   running bot.
 
