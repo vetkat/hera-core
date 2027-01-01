@@ -1,56 +1,58 @@
 # Formal verification
 
-Hera verifies the **pure** parts of the core with model checking, alongside the TDD unit tests.
-This doc records what is proven, how to run it, and the conventions that keep proofs tractable.
+Hera checks the parts of the core that do no I/O with a model checker, next to the unit tests.
+This document lists what is proved, what only tests check, and how to run the proofs.
+[`formal-methods-explained.md`](formal-methods-explained.md) explains the tools.
 
 ## What is proven today
 
 ### `hera-proto` framing codec — Kani
 
-The codec is split so the verifiable logic is allocation-free:
+The codec has two layers, so that the logic with a proof allocates nothing:
 
-- **`frame_bounds(buf) -> Result<Option<(start, end)>, FrameError>`** — the framing arithmetic. It
-  locates the payload of the first complete frame as *indices* into `buf`, doing no allocation and no
-  payload UTF-8 validation. **This is the verified core.**
-- **`decode_frame`** — a thin wrapper that runs `frame_bounds`, then `from_utf8` + `to_owned` to
-  materialize the payload as a `String`. Covered by unit tests, not Kani (see "Why" below).
+- `frame_bounds(buf) -> Result<Option<(start, end)>, FrameError>` holds the arithmetic of the
+  framing. It finds the payload of the first complete frame as indices into `buf`. It allocates
+  nothing and does not check the payload for UTF-8. Kani proves this function.
+- `decode_frame` is a thin wrapper. It calls `frame_bounds`, then `from_utf8` and `to_owned`, to
+  give the payload as a `String`. Unit tests cover it. Kani does not: see the reason below.
 
-Kani proofs (in `crates/hera-proto/src/frame.rs`, behind `#[cfg(kani)]`), each verified in under 80 seconds by the `kani` job (2027-01-01):
+The proofs are in `crates/hera-proto/src/frame.rs`, behind `#[cfg(kani)]`. The `kani` job
+verified each one in under 80 seconds (2027-01-01).
 
 | Harness | Property |
 | --- | --- |
-| `bounds_locates_payload` | A valid frame with arbitrary content is located at the right indices. |
-| `encode_then_bounds_roundtrips` | `encode_frame` and `frame_bounds` are inverses (content + length preserved). |
-| `split_ignores_trailing` | A complete frame followed by arbitrary trailing bytes decodes to exactly that frame — multi-frame buffers split unambiguously. |
-| `strict_prefix_is_none` | Every strict prefix of a valid frame yields `Ok(None)` — no early/spurious frame, no premature error. |
-| `leading_nondigit_errs` | A leading non-digit (non-newline) byte is rejected as `Unexpected`. |
-| `oversize_is_rejected` | A declared size > `MAX_FRAME` is rejected as `Oversize` (no huge allocation). |
-| `zero_size_is_empty` | A declared size of 0, written with 1 to 7 zeros, is rejected as `Empty`. |
-| `too_many_digits_are_oversize` | More than 7 digits are rejected as `Oversize`, whatever they are and whatever follows, also with no `{`. |
-| `encode_smallest_then_bounds_roundtrips` | The smallest text that the encoder accepts, `{`, is located back exactly. |
+| `bounds_locates_payload` | A valid frame with any content is found at the right indices. |
+| `encode_then_bounds_roundtrips` | `encode_frame` and `frame_bounds` are inverses: the content and the length come back. |
+| `split_ignores_trailing` | A complete frame with any bytes after it gives exactly that frame. So a buffer with more than one frame splits in one way only. |
+| `strict_prefix_is_none` | Each shorter part of a valid frame gives `Ok(None)`: no early frame and no early error. |
+| `leading_nondigit_errs` | A first byte that is not a digit and not a line end is refused as `Unexpected`. |
+| `oversize_is_rejected` | A size over `MAX_FRAME` is refused as `Oversize`, so there is no huge allocation. |
+| `zero_size_is_empty` | A size of 0, written with 1 to 7 zeros, is refused as `Empty`. |
+| `too_many_digits_are_oversize` | More than 7 digits are refused as `Oversize`, whatever they are and whatever follows, also with no `{`. |
+| `encode_smallest_then_bounds_roundtrips` | The smallest text that the encoder accepts, `{`, is found back exactly. |
 | `encoder_accepts_exactly_an_object_start` | `encode_frame` accepts a text of 0 to 4 printable bytes exactly when it is not empty and starts with `{`. |
-| `bounds_never_panics` | `frame_bounds` never panics on any 8-byte input. |
+| `bounds_never_panics` | `frame_bounds` does not panic on any input of 8 bytes. |
 
-The four rows before the last were added with the [protocol hardening](designs/protocol-hardening.md)
-and were first run by the `kani` job of its pull request. No harness covers the size rule of `encode_frame`: it needs a text of
-more than 1 MiB, which is far outside what the model checker can hold. A unit test checks it.
-No harness covers `message.rs`, which is `serde_json` on text.
+The four rows before the last came with the [protocol hardening](designs/protocol-hardening.md).
+No harness covers the size rule of `encode_frame`: it needs a text of more than 1 MiB, which the
+model checker cannot hold. A unit test checks it. No harness covers `message.rs`, which is
+`serde_json` on text.
 
-### Why `decode_frame` itself isn't a Kani harness
+### Why `decode_frame` has no Kani harness
 
-Proving round-trip through `decode_frame` is **intractable** for CBMC: `String`/`Vec`/`to_string`/
-`parse`/`from_utf8` over symbolic input does not converge (the original round-trip proof ran > 11
-minutes, then timed out). Verifying the allocation-free `frame_bounds` instead is both fast and the
-property that matters; the `String` wrapper adds only a UTF-8 check and a copy of an already-located
-slice, which is trivially correct and exercised by the unit tests. This is also better design — the
-allocation lives at the edge (SUPER).
+CBMC cannot finish a round-trip proof through `decode_frame`. `String`, `Vec`, `to_string`,
+`parse` and `from_utf8` over symbolic input do not converge: the first round-trip proof ran for
+more than 11 minutes and timed out. The proof of `frame_bounds` is fast, and it is about the
+property that matters. The wrapper adds only a UTF-8 check and a copy of a slice that
+`frame_bounds` found, and the unit tests cover those. The allocation is at the edge, as SUPER
+asks.
 
 ### Why the bounds are small
 
-The framing logic is **uniform in payload length** — the same digit-scan / `{` check / copy-`size`-
-bytes path runs regardless of content or size. Small symbolic inputs therefore exercise every branch;
-multi-digit size parsing is covered by `oversize_is_rejected` (7 digits). Larger unwinds add cost
-without adding coverage.
+The framing logic does not depend on the length of the payload. The same path runs for each
+content and each size: scan the digits, check the `{`, take `size` bytes. So small symbolic
+inputs reach each branch. `oversize_is_rejected` covers a size of 7 digits. A larger unwind
+bound costs time and covers nothing more.
 
 ### `hera-core` core functions — Kani
 
@@ -127,7 +129,7 @@ step it checks these rules:
 ## How to run it
 
 ```sh
-# One-time: install Kani (needs a current Rust to build the installer; Kani then uses its own toolchain).
+# One time: install Kani. The installer needs a current Rust. Kani then uses its own toolchain.
 cargo install --locked kani-verifier
 cargo-kani setup            # downloads CBMC + Kani's toolchain (~1 GB, several minutes)
 
@@ -137,31 +139,28 @@ cargo kani -p hera-proto -p hera-core
 cargo kani -p hera-proto --harness encode_then_bounds_roundtrips
 ```
 
-> If the repo's `rust-toolchain.toml` (pinned to an older Rust) makes `cargo install kani-verifier` fail with
-> an `edition2024` error, install Kani from outside the repo or move the pin aside — Kani runs its own
-> toolchain regardless.
+CI runs the proofs in [`.github/workflows/verify.yml`](../.github/workflows/verify.yml), on each
+push and each pull request. The job fails when fewer harnesses verify than it expects, and it has
+a time limit of 30 minutes.
 
-CI runs this automatically via [`.github/workflows/verify.yml`](../.github/workflows/verify.yml)
-on **every** push and PR. Proofs run inside a prebuilt Kani image
-(`ghcr.io/vetkat/hera-core/kani-ci:<version>`, built from
-[`Dockerfile.kani`](../Dockerfile.kani)), so there is no per-run Kani install and the check stays
-fast on every run — no narrow trigger needed. The workflow's `ensure-image` job rebuilds and
-publishes the image only when the pinned version changes.
+The proofs run in an image with Kani in it, `ghcr.io/vetkat/hera-core/kani-ci:<version>`, built
+from [`Dockerfile.kani`](../Dockerfile.kani). So a run does not install Kani. The `ensure-image`
+job of the workflow builds and publishes the image only when the pinned version changes.
 
-**Bumping Kani:** the version is pinned by `KANI_VERSION` in `verify.yml` (and the matching
-`hera-core/kani-ci:<version>` container tag). Edit both literals to the same version in one PR; that PR's
-CI builds the new image and re-runs the proofs, so a bump only merges once the new Kani version
-verifies green. `renovate.json` holds a rule that bumps both, for when Renovate runs on this repo.
+To move to a new Kani version, change `KANI_VERSION` in `verify.yml` and the tag of the container
+`hera-core/kani-ci:<version>` to the same version, in one pull request. The CI of that pull
+request builds the new image and runs the proofs again, so the change merges only when the new
+version verifies all of them. `renovate.json` has a rule that changes both, for when Renovate
+runs on this repository.
 
 ## Roadmap
 
-- **Router (`hera-core`)** — ✅ done in T15, in another way than planned. The plan was Verus, or
+- **Router (`hera-core`)**: done in T15, in another way than planned. The plan was Verus, or
   Kani harnesses over `decide`. Kani did not finish on parts of `decide`, so Kani proves the
   core functions and the state walk checks `decide`. See [the design](designs/proofs.md).
-- **Verus for the rules about the connections** — next. A trial on 2027-01-01 (Verus
+- **Verus for the rules about the connections**: next. A trial on 2027-01-01 (Verus
   0.2026.12.27, Rust 1.100.1) proved "a connection that the router asks to close is forgotten"
   on a `BTreeMap`, for any number of connections, in under one second. Open: the proof of "at
   most one connection has a given plugin id", the build inside the crate, and a CI job. It
   gets a design of its own.
-- **Faster CI** — ✅ done: `verify` runs proofs inside a prebuilt image
-  (`ghcr.io/vetkat/hera-core/kani-ci`) on every PR. See the CI note above.
+- **Faster CI**: done. The `kani` job runs the proofs in an image that holds Kani.
