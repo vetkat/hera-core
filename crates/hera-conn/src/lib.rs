@@ -1,5 +1,5 @@
-//! The connections of the router, and the two steps on them that have a Verus proof: `forget`
-//! and `claim`. The design is `docs/designs/verus-connections.md` in the repository.
+//! The connections of the router, and the four steps on them that have a Verus proof:
+//! `connect`, `disconnect`, `claim` and `forget`. The design is `docs/designs/verus-connections.md` in the repository.
 #![deny(missing_docs)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -93,6 +93,47 @@ fn plugin_id_in_use(connections: &BTreeMap<ConnId, Connection>, me: ConnId, want
         }
     }
     used
+}
+
+/// Adds the connection `id`, with no plugin id. A connection with that number that exists is
+/// replaced by the new one. No other connection changes, and the plugin ids stay apart.
+pub fn connect(connections: &mut BTreeMap<ConnId, Connection>, id: ConnId)
+    requires
+        btree_map_inv(old(connections)),
+    ensures
+        btree_map_inv(final(connections)),
+        final(connections)@.contains_key(id),
+        final(connections)@[id].plugin_id is None,
+        !final(connections)@[id].authed,
+        forall|k: ConnId|
+            k != id ==> (#[trigger] final(connections)@.contains_key(k) == old(connections)@.contains_key(k))
+                && (old(connections)@.contains_key(k) ==> final(connections)@[k] == old(connections)@[k]),
+        ids_apart(old(connections)@) ==> ids_apart(final(connections)@),
+{
+    connections.insert(
+        id,
+        Connection {
+            plugin_id: None,
+            authed: false,
+            subscriptions: BTreeSet::new(),
+            commands: BTreeMap::new(),
+        },
+    );
+}
+
+/// Removes the connection `id`. No other connection changes, and the plugin ids stay apart.
+pub fn disconnect(connections: &mut BTreeMap<ConnId, Connection>, id: ConnId)
+    requires
+        btree_map_inv(old(connections)),
+    ensures
+        btree_map_inv(final(connections)),
+        !final(connections)@.contains_key(id),
+        forall|k: ConnId|
+            k != id ==> (#[trigger] final(connections)@.contains_key(k) == old(connections)@.contains_key(k))
+                && (old(connections)@.contains_key(k) ==> final(connections)@[k] == old(connections)@[k]),
+        ids_apart(old(connections)@) ==> ids_apart(final(connections)@),
+{
+    connections.remove(&id);
 }
 
 /// Removes each connection in `closed`, and only those.

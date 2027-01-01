@@ -13,11 +13,11 @@ use std::collections::BTreeMap;
 pub fn decide(state: &mut RouterState, input: Input) -> Vec<Action> {
     let actions = match input {
         Input::PluginConnected(id) => {
-            state.connections.insert(id, Connection::default());
+            hera_conn::connect(&mut state.connections, id);
             vec![]
         }
         Input::PluginDisconnected(id) => {
-            state.connections.remove(&id);
+            hera_conn::disconnect(&mut state.connections, id);
             vec![]
         }
         Input::PluginRequest(id, req) => decide_request(state, id, req),
