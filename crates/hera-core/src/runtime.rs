@@ -268,7 +268,7 @@ pub async fn run(mut state: RouterState, mut inbound: mpsc::Receiver<Input>, eff
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::input::MatrixInput;
@@ -370,6 +370,14 @@ mod tests {
         }
     }
 
+    /// Waits for `future`, and fails the test when it does not finish. The clock of the tests
+    /// is paused: it jumps ahead when each task waits, so a test that hangs fails at once.
+    async fn within<F: std::future::Future>(future: F) -> F::Output {
+        tokio::time::timeout(std::time::Duration::from_secs(5), future)
+            .await
+            .expect("the loop gave no result")
+    }
+
     /// A running loop with its fakes.
     struct Bench {
         inputs: mpsc::Sender<Input>,
@@ -429,7 +437,7 @@ mod tests {
 
         /// The next thing that a plugin connection got.
         async fn next(&mut self) -> Out {
-            self.out.recv().await.unwrap()
+            within(self.out.recv()).await.unwrap()
         }
 
         /// Sends a request and gives the next frame, which must be for `conn`.
@@ -453,7 +461,7 @@ mod tests {
         /// Closes the input channel and waits for the loop to return. Gives what is left.
         async fn finish(mut self) -> (Arc<GatedMatrix>, Vec<Out>) {
             drop(self.inputs);
-            self.running.await.unwrap();
+            within(self.running).await.unwrap();
             let mut rest = Vec::new();
             while let Ok(out) = self.out.try_recv() {
                 rest.push(out);
@@ -582,7 +590,7 @@ mod tests {
 
     // ---- the loop ----
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_plugin_gets_a_message_and_uses_the_store() {
         let mut bench = start();
         bench.join(1, "ping").await;
@@ -625,7 +633,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_close_action_closes_the_socket() {
         let mut bench = start();
         bench.give(Input::PluginConnected(1)).await;
@@ -635,7 +643,7 @@ mod tests {
         assert_eq!(bench.next().await, Out::Close(1));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_store_that_fails_gives_the_failure_response() {
         let mut bench = start_with(GatedMatrix::default(), true);
         bench.join(1, "ping").await;
@@ -652,7 +660,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_response_that_is_too_large_gives_the_failure_response() {
         let mut bench = start();
         bench.join(1, "ping").await;
@@ -672,7 +680,7 @@ mod tests {
         assert_eq!(get["success"], json!(true));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn run_returns_when_the_input_channel_closes() {
         let bench = start();
         let (_, rest) = bench.finish().await;
@@ -681,7 +689,7 @@ mod tests {
 
     // ---- the Matrix worker ----
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn sends_keep_their_order() {
         let mut bench = start();
         bench.join(1, "ping").await;
@@ -698,7 +706,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_error_of_send_does_not_stop_the_worker() {
         let mut bench = start();
         bench.join(1, "ping").await;
@@ -720,7 +728,7 @@ mod tests {
         assert_eq!(matrix.inner.sent(), vec![sent("kept")]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn members_gives_the_response_of_the_transport() {
         let mut bench = start();
         bench.join(1, "ping").await;
@@ -731,7 +739,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_send_that_waits_does_not_stop_the_loop() {
         let mut bench = start_with(GatedMatrix::shut(), false);
         bench.join(1, "slow").await;
@@ -755,7 +763,7 @@ mod tests {
         assert_eq!(matrix.inner.sent(), vec![sent("waits")]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_full_queue_drops_a_send_and_answers_busy_to_members() {
         let mut bench = start_with(GatedMatrix::shut(), false);
         bench.join(1, "ping").await;
@@ -781,7 +789,7 @@ mod tests {
         assert_eq!(matrix.inner.sent(), bodies);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_members_query_of_a_connection_that_ended_is_still_answered() {
         let mut bench = start_with(GatedMatrix::shut(), false);
         bench.join(1, "ping").await;
@@ -795,7 +803,7 @@ mod tests {
         assert!(matches!(&rest[0], Out::Frame(1, frame) if frame["did"] == json!("members")));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_worker_performs_what_is_left_when_the_channel_closes() {
         let mut bench = start_with(GatedMatrix::shut(), false);
         bench.join(1, "ping").await;
@@ -826,13 +834,13 @@ mod tests {
                 return serde_json::from_str(&json).unwrap();
             }
             let mut chunk = [0_u8; 4096];
-            let read = stream.read(&mut chunk).await.unwrap();
+            let read = within(stream.read(&mut chunk)).await.unwrap();
             assert!(read > 0, "the core closed the connection");
             buffer.extend_from_slice(&chunk[..read]);
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_burst_of_500_messages_reaches_a_plugin_that_reads() {
         let (inputs, inbound) = mpsc::channel(1024);
         let server = SocketServer::new(inputs.clone());
