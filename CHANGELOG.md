@@ -31,12 +31,20 @@ An entry describes a change that a plugin author or an operator of the bot can s
   letter case have no special meaning.
 - `hera-core`: the plugin socket server. It accepts TCP connections and reads frames; nothing
   starts it yet. A connection ends when the peer sends bytes that are not a frame with a request,
-  when more than 32 bytes come before the `{` of a frame, when the plugin does not take a frame
+  when the size of a frame has more than 7 digits, when the plugin does not take a frame
   within 10 seconds, or when 256 frames wait for the plugin. A close by the core drops the frames
   that still wait.
 
 ### Changed
 
+- `hera-proto`: `encode_frame` returns a `Result`. It refuses an empty text, a text that does
+  not start with `{` and a text of more than 1 MiB, so it builds no frame that the decoder
+  refuses. `encode_response` and `encode_event` return the new error type `EncodeError`
+  ([design](docs/designs/protocol-hardening.md)).
+- The framing refuses a size of more than 7 digits, also when the digits are zeros, and a size
+  of 0 (the new `FrameError::Empty`). A peer that sends only digits is refused at the eighth.
+- A response that would be larger than a frame is replaced by the error `response too large`,
+  and an event that would be larger is not sent. Before, the core closed the connection.
 - The router handles nothing of a connection after it asked to close it. Before, a correct
   `hello` that came in the same packet as a refused one got a success response
   ([design](docs/designs/protocol-hardening.md)).

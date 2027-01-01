@@ -41,19 +41,31 @@ Framing (`frame.rs`):
 - `frame_bounds` skips leading `\n` and `\r` bytes. They count toward the consumed length.
 - After those bytes, a frame needs at least one ASCII digit and then `{`. Any other byte gives
   `Err(Unexpected(byte))`.
-- A declared size above `MAX_FRAME` (1 MiB), or one that does not fit in `usize`, gives
-  `Err(Oversize)`. A size of exactly `MAX_FRAME` is accepted.
+- A declared size above `MAX_FRAME` (1 MiB) gives `Err(Oversize)`. A size of exactly `MAX_FRAME`
+  is accepted. A size of more than `MAX_SIZE_DIGITS` (7) digits gives `Err(Oversize)` at the
+  eighth digit, also when no `{` has arrived and also when the digits are zeros. So a buffer
+  that gives `Ok(None)` holds at most 7 digits, or the start of a frame of a known size.
+- A declared size of 0 gives `Err(Empty)`. The size 1 is accepted; its payload is `{`.
 - An incomplete frame gives `Ok(None)`. On `Ok(Some((start, end)))`, `end <= buf.len()`,
   `buf[start..end]` is the payload and `end` is the number of bytes consumed.
 - `decode_frame` requires a UTF-8 payload, else `Err(NotUtf8)`.
-- `encode_frame` writes `json.len()`, the length in bytes, as the size.
+- `encode_frame` writes `json.len()`, the length in bytes, as the size. It refuses an empty text
+  (`Empty`), a text that does not start with `{` (`Unexpected`) and a text of more than
+  `MAX_FRAME` bytes (`Oversize`). So `frame_bounds` reads each frame that `encode_frame` builds.
+- `encode_response` and `encode_event` give `EncodeError::Frame(Oversize)` for a value whose
+  JSON text is longer than `MAX_FRAME`.
 
-Proved with Kani (`frame.rs`, module `proofs`, built only with `cfg(kani)`). All seven harnesses
-call `frame_bounds`:
+Proved with Kani (`frame.rs`, module `proofs`, built only with `cfg(kani)`). Ten of the eleven
+harnesses call `frame_bounds`:
 
 - `bounds_locates_payload`, `encode_then_bounds_roundtrips`, `split_ignores_trailing`,
   `strict_prefix_is_none`, `leading_nondigit_errs`, `oversize_is_rejected`: each checks one of the
   rules above on a small input.
+- `zero_size_is_empty`, `too_many_digits_are_oversize`: the two rules for a size that cannot be
+  one.
+- `encode_smallest_then_bounds_roundtrips`: the text `{` is framed and found again.
+- `encoder_accepts_exactly_an_object_start`: the rule of `encode_frame` for the first byte, on
+  each text of 0 to 4 printable bytes. It calls the private `check_payload`.
 - `bounds_never_panics`: `frame_bounds` does not panic on any input of 8 bytes.
 
 Messages (`message.rs`):
@@ -73,16 +85,13 @@ Lints:
 
 Known limits. The code does not check these:
 
-- `encode_frame` does not check `MAX_FRAME` and does not check that the text starts with `{`. It
-  can write a frame that `frame_bounds` refuses.
-- Decoding checks only the first byte `{` of the payload. It does not check that the payload is
-  JSON. A declared size of `0` followed by `{` gives an empty payload.
-- `Oversize` is reported only when the `{` after the digits has arrived. A buffer that holds only
-  digits gives `Ok(None)`, whatever its length. The plugin socket of `hera-core` ends a connection
-  that sends more than 32 bytes with no `{`.
+- Encoding and decoding check only the first byte `{` of the payload. They do not check that
+  the payload is JSON.
 - `Response::with` accepts the keys `did`, `success` and `error`, which are also fields of the
-  struct.
-- No harness covers `decode_frame` or `message.rs`.
+  struct. Accepted: only the core calls it.
+- No harness covers `decode_frame` or `message.rs`, and none covers the size rule of
+  `encode_frame`. Unit tests do. The reasons are in
+  [docs/verification.md](../../../docs/verification.md).
 
 ## Side Effects
 

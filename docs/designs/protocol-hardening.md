@@ -147,8 +147,9 @@ real result of `encode_response`. Today the router turns each encode error into
 `response too large` in place of a response that is too large, and drops an event that is too
 large for that one subscriber. Another encode error still closes. A response carries the name
 of its request in `did`, and a plugin chooses that name, so the replacement could be too large
-again. So the replacement carries at most the first 64 characters of `did`. If it still cannot
-be encoded, the router closes the connection.
+again. So the replacement carries at most the first 64 characters of `did`. The cut is between
+characters, never at a byte index: a cut inside a character would be a panic in the pure
+function. If the replacement still cannot be encoded, the router closes the connection.
 
 **C6. Proofs.** The Kani harnesses that exist keep their results. The checks of C1 move into a
 private function on bytes, `check_payload(&[u8])`, which `encode_frame` calls. The new harnesses
@@ -156,7 +157,8 @@ are written like the ones that exist: arrays of a fixed size, printable ASCII by
 helper `ascii()`, and no UTF-8 check on input of any content.
 
 * For an array of 4 printable ASCII bytes and a length of 0 to 4: `check_payload` succeeds
-  exactly when the length is not 0 and the first byte is `{` (unwind 8).
+  exactly when the length is not 0 and the first byte is `{` (unwind 8). The size rule of
+  `check_payload` needs more than `MAX_FRAME` bytes, so a unit test checks it.
 * The round trip that exists, with the fixed text `{ab`, stays, and a second one with the text
   `{` is new: `frame_bounds` finds exactly the text that `encode_frame` was given (unwind 8).
 * For 1 to 7 zeros, followed by `{`: `frame_bounds` gives `Empty` (unwind 12).
@@ -194,8 +196,8 @@ forgotten does nothing.
 R2 and R3 do not cover a close that the socket starts: a connection whose queue is full is
 closed with no word to the router, and its requests that were read before still reach the
 router as requests of an authenticated plugin, until `PluginDisconnected`. This stays in the
-Known limits. The window is small: the task of the connection ends at once and drops what it
-reads later, so only the requests that already wait for the runtime are handled.
+Known limits. The window is small: the task of the connection ends at once and reads no more,
+so only the requests that it had read already are handled.
 
 **R4. `RouterState::rooms` is an allow-list.** A message, a reaction or a redaction in a room
 that is not in the list gives no action. Each request whose first parameter is a room
@@ -410,9 +412,12 @@ list first.
 4. `frame_bounds` of `0{` and of `000{` gives `Empty`. Of `1{` it gives the payload `{`.
 5. `encode_response` of a response whose JSON is longer than `MAX_FRAME` gives
    `EncodeError::Frame(Oversize)` (compared with `matches!`).
-6. In the router: an unknown request whose name has `MAX_FRAME` - 60 bytes gives one failure
-   response `response too large` to the same connection, with a `did` of 64 characters, and no
-   `CloseConnection`. In the reader of the socket: 8 digits give `Frame(Oversize)`.
+6. In the router: the response to an unknown request is its name and 52 more bytes. A name of
+   `MAX_FRAME` - 52 bytes gives the response `unknown request`. A name of one byte more gives
+   one failure response `response too large` to the same connection, with the first 64
+   characters of the name as `did`, and no `CloseConnection`; byte 64 of that name is inside a
+   character of two bytes. A `MESSAGE` event that is too large gives no action. In the reader
+   of the socket: 8 digits give `Frame(Oversize)`.
 
 The test `reader_refuses_digits_without_a_payload` of `socket.rs` goes, with `MAX_PREFIX` and
 `NoFrame`. `connection_ends_for_bytes_that_are_not_a_frame` uses `MAX_PREFIX` for its input; it

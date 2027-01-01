@@ -137,7 +137,10 @@ and `DISCONNECT`.
   (`broadcast`).
 - An outbound request with bad parameters gives a failure response and no Matrix action. This
   check comes before the room check.
-- If a response or event cannot be encoded, the connection is closed (`reply`, `event_to`).
+- A response that is larger than a frame is replaced by the failure response
+  `response too large`, with at most the first 64 characters of `did`. An event that is larger
+  than a frame is not sent to that plugin. Neither closes the connection. Any other response or
+  event that cannot be encoded closes it (`reply`, `event_to`).
 - `PropertyStore::keys(prefix)` returns each stored key that starts with `prefix`, compared byte
   for byte, and no other key. `_`, `%`, letter case and a zero byte have no special meaning. The
   keys are full keys, in ascending byte order. An empty prefix returns all keys. The shared test
@@ -150,8 +153,9 @@ and `DISCONNECT`.
 - Frames for one connection are written in the order of the `send` calls.
 - `send` and `close` never wait. A `send` to a connection that does not exist, and a `close` of
   one, do nothing.
-- The limits of one connection: the reader holds at most 32 + `MAX_FRAME` bytes and one read of
-  8 KiB; more than 32 bytes with no `{` end the connection; 256 frames can wait for the plugin,
+- The limits of one connection: the reader holds at most 7 + `MAX_FRAME` bytes and one read of
+  8 KiB; a size of more than 7 digits ends the connection (a rule of the codec); 256 frames can
+  wait for the plugin,
   and one frame more closes the connection; the write of one frame has 10 seconds.
 - A close by the core, from `close` or from a full queue, drops the frames in the queue and the
   bytes that are read after it.
@@ -172,8 +176,8 @@ Known limits. The code does not check these:
 - Nothing limits the number of connections, and a connection that sends nothing stays open. A
   peer without the token can send a frame of 1 MiB, which the core holds and parses
   ([#31](https://github.com/vetkat/hera-core/issues/31)).
-- The queue of a connection is bounded in frames, not in bytes. The socket does not check the size
-  of a frame that it writes.
+- The queue of a connection is bounded in frames, not in bytes. Accepted: the frames come from
+  the router, and the codec builds none larger than `MAX_FRAME` and its digits.
 - When the socket closes a connection whose queue is full, the router does not hear of it until
   `PluginDisconnected`. Requests that were read before that close are still handled.
 - A connection ends at once after a close, except that a write in progress can take 10 seconds
