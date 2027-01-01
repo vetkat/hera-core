@@ -485,9 +485,8 @@ An earlier version of this design did this, with one sync before the handlers ar
 The SDK has test helpers that run a mock HTTP server on the loopback interface.
 
 * **Pros**: Login, sync and send would have tests in CI.
-* **Cons**: It is a real socket, so it would be a second exception to the project rule, after the
-  listener test of the plugin socket. The responses of the mock must follow the homeserver API
-  by hand. The mock does not do encryption.
+* **Cons**: It is a real socket, against the project rule. The responses of the mock must follow
+  the homeserver API by hand. The mock does not do encryption.
 * **Reason for Rejection**: The pure functions hold the rules that a plugin can see. T16 tests
   the rest against a real homeserver.
 
