@@ -1729,11 +1729,12 @@ mod tests {
                         "{context}"
                     );
                 }
-                for (other, conn) in &before.connections {
-                    if other != id {
-                        let kept = after.connections.get(other).map(|c| format!("{c:?}"));
-                        assert_eq!(kept, Some(format!("{conn:?}")), "{context}");
-                    }
+            }
+            // A request changes no other connection, authenticated or not.
+            for (other, conn) in &before.connections {
+                if other != id {
+                    let kept = after.connections.get(other).map(|c| format!("{c:?}"));
+                    assert_eq!(kept, Some(format!("{conn:?}")), "{context}");
                 }
             }
         }

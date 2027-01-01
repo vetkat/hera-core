@@ -166,8 +166,10 @@ jobs:
       - name: No skipped proofs
         # Each of these tells Verus to take a statement as true with no proof.
         run: |
-          if grep -nE 'assume\(|admit\(|external_body' crates/hera-conn/src/*.rs; then
-            echo "error: hera-conn must not skip a proof" >&2
+          status=0
+          grep -rnE 'assume|admit|axiom fn|external|verifier::' crates/hera-conn/src || status=$?
+          if [ "$status" -ne 1 ]; then
+            echo "error: hera-conn must not skip a proof (or the search failed)" >&2
             exit 1
           fi
       - name: Install Verus

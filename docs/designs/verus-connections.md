@@ -20,7 +20,9 @@ Three safety rules are about that map:
   other connection goes away.
 * **C2.** At most one connection has a given plugin id.
 * **C3.** A step for one connection changes no other connection, and the plugin id of
-  a connection does not change once it is set.
+  a connection does not change once it is set. One exception: a new connection with a number
+  that exists replaces the old connection. The socket server gives the numbers from a counter
+  that only goes up, so this does not happen in the daemon.
 
 Kani gave no result in 12 minutes on two trial harnesses on a `BTreeMap` (Kani 0.69.0, default
 settings; see [`proofs.md`](proofs.md)). Today a test checks these rules, for three connections
@@ -62,11 +64,13 @@ that the second rule is open are out of date after this design.
 
 ## Goals
 
-1. Each change of the map of connections is in a function with a Verus proof: add, remove,
-   authenticate, close.
+1. Each change of the set of connections, and of the fields `plugin_id` and `authed`, is in
+   a function with a Verus proof: add, remove, authenticate, close.
 2. Each such function keeps C2, and changes only the connections that it names.
-3. The router changes the map only through these functions. The state walk and code review
-   check that; Verus does not.
+3. The router changes the set of connections and those two fields only through these
+   functions. The state walk and code review check that; Verus does not. The requests
+   `subscribe`, `unsubscribe` and `command` change the subscriptions and commands of their own
+   connection in the router, with no proof.
 4. The normal build, the tests, the lints and the Kani job work as before.
 5. A CI job runs the proofs.
 
@@ -139,7 +143,7 @@ which are on bytes. No Unicode form is changed: a composed and a decomposed "é"
 | --- | --- | --- |
 | C1 | `forget` removes each id that it gets, and only those. | `decide` gives `forget` the id of each `CloseConnection` action: state walk, rule 1. |
 | C2 | Each of the four functions keeps the ids apart. A new map has them apart. | The router changes the map only through the four functions: state walk, rule 2, and review. |
-| C3 | Each function changes only the connection that it names. `claim` refuses a connection that has an id. | `decide` gives the right connection number: state walk, rules 5 and 8. |
+| C3 | Each function changes only the connection that it names. `claim` refuses a connection that has an id. | `decide` gives the right connection number, and `subscribe`, `unsubscribe` and `command` change only their own connection: state walk, rules 5 and 8. Rule 5 checks each request, of an authenticated connection too. |
 
 ### How `decide` uses the functions
 
@@ -209,8 +213,8 @@ A new job `verus` in `.github/workflows/verify.yml`:
 
 1. Download the Verus release for Linux at the pinned version, and check its SHA-256.
 2. Install the Rust toolchain of that release.
-3. Fail if the source of `hera-conn` has `assume(`, `admit(` or `external_body`. Each of them
-   tells Verus to skip a proof.
+3. Fail if the source of `hera-conn` has `assume`, `admit`, `axiom fn`, `external` or
+   `verifier::`. Each of them can tell Verus to take a statement as true with no proof.
 4. Run `cargo verus verify -p hera-conn --locked`. Fail on an error, or if the result line of
    `hera-conn` does not say "15 verified, 0 errors".
 

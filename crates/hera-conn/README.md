@@ -42,7 +42,8 @@ cargo verus verify -p hera-conn
 
 ## Rules for a change
 
-- Do not add `assume`, `admit` or `external_body`. The CI job refuses them.
+- Do not add `assume`, `admit`, an `axiom fn`, or an `external` or `verifier::` attribute. The
+  CI job refuses them.
 - When the number of verified items changes, change the expected number in
   `.github/workflows/verify.yml`.
 - Keep the code plain: Verus uses an older Rust than the workspace.
