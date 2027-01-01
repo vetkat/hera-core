@@ -86,9 +86,9 @@ Each issue lists its points. In short:
 * **When**: it opens a connection and sends nothing; or sends the start of a frame of 1 MiB; or
   opens connections without end.
 * **Then**: the socket ends a connection that gives no complete first request in 10 seconds, or
-  whose first frame is larger than 4096 bytes. The socket refuses new connections while 64 are
-  open.
-* **Covered by**: socket cases 1 to 4.
+  whose first frame has a payload of more than 4096 bytes. The socket refuses new connections
+  while 64 are open.
+* **Covered by**: socket cases 1 to 6.
 
 ### CUJ 3: A wrong `hello` and a correct one that arrive together
 
@@ -108,7 +108,7 @@ Each issue lists its points. In short:
 
 ### Tests outside the CUJs
 
-Codec cases 1 to 5, router cases 4 and 7, and socket case 5.
+Codec cases 1 to 6, and router cases 4, 7 and 8.
 
 ## Technical Plan (Architecture)
 
@@ -117,29 +117,50 @@ The decisions have a letter for the part (C codec, R router, S socket) and a num
 ### The codec (#23)
 
 **C1. `encode_frame` checks what it builds.** Its result becomes
-`Result<Vec<u8>, FrameError>`. It returns `FrameError::Unexpected(byte)` when the text does not
-start with `{` (with the first byte, or `0` for an empty text), and `FrameError::Oversize` when
-the text is longer than `MAX_FRAME`. So each frame that it builds, `frame_bounds` reads.
-`encode_response` and `encode_event` already return a `Result`; they pass the error on. Their
-error type is `serde_json::Error` today. It becomes a new enum `EncodeError` with the variants
-`Json` and `Frame`.
+`Result<Vec<u8>, FrameError>`. It returns `FrameError::Empty` for an empty text,
+`FrameError::Unexpected(byte)` when the text does not start with `{`, and `FrameError::Oversize`
+when the text is longer than `MAX_FRAME`. So `frame_bounds` reads each frame that `encode_frame`
+builds. `encode_response` and `encode_event` already return a `Result`. Their error type is
+`serde_json::Error` today. It becomes a new enum, `EncodeError`, with the variants `Json` and
+`Frame`.
 
-**C2. A stream of digits is refused.** `MAX_FRAME` has 7 digits. `frame_bounds` returns
-`FrameError::Oversize` when it has read more than 7 digits, also when no `{` has arrived. A size
-with leading zeros that is longer than 7 digits is refused too; `encode_frame` never writes one.
+**C2. A stream of digits is refused.** `frame_bounds` returns `FrameError::Oversize` when it has
+read more digits than `MAX_FRAME` has (7), also when no `{` has arrived. The limit is a constant
+that a test compares with the digits of `MAX_FRAME`. A size with zeros in front that is longer
+than 7 digits is refused too; `encode_frame` never writes one.
 
-**C3. A size below 2 is refused.** The smallest JSON object is `{}`. `frame_bounds` returns a
-new error, `FrameError::Undersize`, for the sizes 0 and 1. Before, the size 0 gave an empty
-payload, and the size 1 gave the payload `{`.
+**C3. The size 0 is refused.** `frame_bounds` returns a new error, `FrameError::Empty`, for a
+size of 0, with any number of zeros. Before, it gave an empty payload, which breaks the rule
+that a payload starts with `{`. The size 1 stays valid for the codec: its payload is `{`, which
+is not JSON, and the reader of the socket ends the connection for it as for any other payload
+that is not a request.
 
-**C4. Proofs.** The Kani harnesses of `frame_bounds` are updated for C1 to C3, and two are new:
-each size of 0 or 1 gives `Undersize`, and 8 digits give `Oversize`. `decode_frame` gets one
-harness for "never panics" over 6 bytes. No harness covers `message.rs`: it is `serde_json` on
-text, which is too large for the model checker. Its unit tests stay the check. This is recorded
-in `docs/verification.md`.
+**C4. The socket loses its own rule for digits.** With C2, the rule "more than 32 bytes and no
+`{`" of the socket can never apply. The same pull request removes `MAX_PREFIX`,
+`ReadError::NoFrame` and the reader test for it, and adds a reader test "8 digits give
+`Frame(Oversize)`". One rule in the codec replaces two layers.
 
-These are changes to the public API of `hera-proto`. The project is before 1.0.0, so they are
-allowed in a minor version, and `CHANGELOG.md` names them under Changed.
+**C5. A response that is too large does not close the connection.** With C1, `Oversize` is a
+real result of `encode_response`. Today the router turns each encode error into
+`CloseConnection`. After this change, the router sends the failure response
+`response too large` in place of a response that is too large, and drops an event that is too
+large for that one subscriber. Another encode error still closes.
+
+**C6. Proofs.** The Kani harnesses that exist keep their results. Three are new, each with the
+unwind value 10:
+
+* For a text of 0 to 4 bytes with any content: `encode_frame` succeeds exactly when the text
+  starts with `{`, and then `frame_bounds` finds exactly that text.
+* For any number of zeros up to 7, followed by `{`: `frame_bounds` gives `Empty`.
+* For 8 digits of any value, followed by any two bytes: `frame_bounds` gives `Oversize`.
+
+`decode_frame` gets no harness. `docs/verification.md` records that a proof through it did not
+finish, because of the UTF-8 check on input of any content. It is a thin layer over
+`frame_bounds`, and its unit tests stay the check. No harness covers `message.rs`: it is
+`serde_json` on text, which is too large for the model checker. Both are accepted limits.
+
+`Response::with` accepts the keys `did`, `success` and `error`, so a caller can overwrite a
+field of the response. Accepted: only the core calls it.
 
 ### The router (#24 and #32)
 
@@ -148,54 +169,108 @@ plugin id that another connection has, the router returns `CloseConnection` for 
 connection, removes it from the state, and accepts the new one. The other choice, to refuse the
 new one, would lock a plugin out after a crash until the core sees the end of the old
 connection, and the socket has no time limit for a silent connection that is authenticated.
+Both connections have the same plugin id, so the property keys of no other plugin are in reach.
 
 **R2. The router forgets a connection when it asks for its close (#32).** `decide` has one place
 for this: after it has the list of actions, it removes each connection that a `CloseConnection`
 in the list names. So no path can forget it.
 
-**R3. A request for a connection that is not in the state gives no action.** Such a request
-comes from a connection that is being closed, or from a fault of the runtime. Before, a correct
-`hello` got a success response, and any other request got a `CloseConnection`. With R2 and R3,
-nothing of a connection is handled after the router asked for its close.
+**R3. A request for a connection that is not in the state gives no action.** This check comes
+first, before the token and before R1. Such a request comes from a connection that is being
+closed, or from a fault of the runtime. Before, a correct `hello` got a success response, and
+any other request got a `CloseConnection`. With R2 and R3, nothing of a connection is handled
+after the router asked for its close. `PluginDisconnected` for a connection that is already
+forgotten does nothing.
+
+R2 and R3 do not cover a close that the socket starts: a connection whose queue is full is
+closed with no word to the router, and its requests that were read before still reach the
+router as requests of an authenticated plugin, until `PluginDisconnected`. This stays in the
+Known limits.
 
 **R4. `RouterState::rooms` is an allow-list.** A message, a reaction or a redaction in a room
-that is not in the list gives no action. A request `message`, `reply`, `react`, `redact` or
-`members` for such a room gets a failure response with the error `room not allowed`, and no
-Matrix action. `Connected` and `Disconnected` are not about a room and do not change. The
-Matrix transport (T11) gives the router the events of every room that the account is joined to,
-so this check is the only one.
+that is not in the list gives no action. Each request whose first parameter is a room
+(`message`, `message_formatted`, `reply`, `react`, `redact`, `members`) gets the failure
+response `room not allowed` for such a room, and no other action. One function does the check
+for all six, after the check of the parameters: a request with wrong parameters keeps its old
+error. `Connected` and `Disconnected` are not about a room and do not change. The inbound half
+is the boundary: the Matrix transport (T11) gives the router the events of every room that the
+account is joined to. The outbound half is a guard against a fault of a plugin, not against an
+attacker. An entry of the list is a room id (`!…`), because events carry ids.
 
 **R5. An empty command prefix turns commands off.** With an empty `command_prefix`, no message
 is a command. `MESSAGE` events still go to the subscribers.
 
-**R6. A second `hello` on an authenticated connection stays as it is.** It gets the failure
-response `unknown request`, and the connection stays open. `hello` is valid once. A test now
-fixes this, and the README states it as a rule.
+**R6. A second `hello` on an authenticated connection is refused by name.** It gets the failure
+response `already authenticated`, in place of `unknown request`, and the connection stays open.
+
+The router has no proofs yet (T15). The rule of R1, at most one connection for each plugin id,
+goes on the list of T15.
 
 ### The socket (#31)
 
-**S1. At most 64 connections.** `MAX_CONNECTIONS` = 64. When the table of connections holds 64,
-the accept loop drops a new connection at once and logs at `warn`. The router hears nothing of
-it. A bot has a handful of plugins.
+**S1. At most 64 connections.** `MAX_CONNECTIONS` = 64. The accept loop holds a semaphore with
+64 permits. It takes a permit before it starts the task of a connection, and the task gives the
+permit back when it ends. So the count is of tasks, and no burst of connections can pass the
+limit. With no permit free, the accept loop drops a new connection at once. It logs at `warn`
+when the limit is reached, once until a connection is accepted again. The router hears nothing
+of a dropped connection. A bot has a handful of plugins.
 
-**S2. The first request must come in 10 seconds.** `HELLO_TIMEOUT` = 10 seconds. A connection
-that has not given one complete request in that time ends, with the cause `NoHello`. After the
-first request there is no time limit: a plugin can be silent for days.
+**S2. The first request must come in 10 seconds.** `HELLO_TIMEOUT` = 10 seconds. The time starts
+when the runtime has taken `PluginConnected`. It is one fixed point in time, and bytes that
+arrive do not move it. A connection that has not given one complete request by then ends, with
+the cause `NoFirstRequest`. After the first request there is no time limit: a plugin can be
+silent for days.
 
-**S3. The first frame is at most 4096 bytes.** `MAX_FIRST_FRAME` = 4096. While a connection has
-given no request, the reader ends it when its buffer holds more than 4096 bytes and no complete
-frame. A `hello` is a token, a plugin id and a version. The socket cannot know if the connection
-is authenticated, so the rule is about the first frame and not about the token.
+**S3. The payload of the first frame is at most 4096 bytes.** `MAX_FIRST_FRAME` = 4096. While a
+connection has given no request, the reader ends it in two cases: a complete frame has a payload
+of more than 4096 bytes; or no frame is complete and the buffer holds more than 4096 + 7 bytes.
+The result does not depend on how the bytes are split into packets. A `hello` is a token, a
+plugin id and a version. The socket cannot know if the connection is authenticated, so the rule
+is about the first frame. The limit ends when the first request is read, not when the router
+accepts it. So a peer without the token can send a small request that is not `hello` and a
+large frame behind it, before the close of the router arrives. Accepted: the time is short, and
+S1 bounds the number.
 
 **S4. The outbound queue stays bounded in frames.** Accepted. The frames come from the router,
 for plugins that are authenticated. A bound in bytes would need a counter that the sender and
-the writer share. The deployment (T16) puts the port on a network that only plugins reach.
+the writer share. With C1 the core builds no frame larger than `MAX_FRAME`, so the limit "the
+socket does not check the size of a frame that it writes" is settled. The deployment (T16) puts
+the port on a network that only plugins reach.
+
+### The contract
+
+By `docs/versioning.md`, the wire protocol and the Rust API of `hera-proto` are contracts. The
+project is before 1.0.0, so these changes are allowed in a minor version. `CHANGELOG.md` names
+each under Changed:
+
+* the wire protocol: C2, C3, R1, R3, R4 (the error `room not allowed`, and the meaning of an
+  empty list of rooms), R5, R6, S1, S2, S3;
+* the Rust API: the result of `encode_frame`, `EncodeError`, `FrameError::Empty`.
 
 ### The order of the work
 
 Three pull requests against `dev`, in this order: the router (closes #24 and #32), the codec
-(closes #23), the socket (closes #31). The socket uses `encode_frame` in its tests only, so the
-order of the last two is free.
+(closes #23), the socket (closes #31). The codec pull request changes `socket.rs` too (C4), so
+the socket pull request comes after it. T11 is on its own branch and also changes
+`CHANGELOG.md` and the README of `hera-core`; it merges `dev` after these three.
+
+### Consequences for later tasks
+
+The pull requests add these notes to the plan, under the heading of each task:
+
+* **T11**: the transport gives the events of every joined room; the router filters (R4).
+* **T12**: the list of rooms holds room ids. Refuse an entry that does not start with `!`. Log
+  at `warn` at the start when the list is empty, or the command prefix is empty: the router
+  cannot log. The tests of T12 and T14 put their room in the list. Refuse a token so long that
+  a `hello` does not fit in 4096 bytes. When `decide` returns `CloseConnection` for a connection
+  other than the one of the input, log the plugin id: that is a takeover (R1). Note (4) "From
+  T10" about #32 is decided by R2 and R3. For `members` and the property responses,
+  `encode_response` now returns `EncodeError::Frame(Oversize)`; the runtime sends the failure
+  response `response too large` and does not close.
+* **T13**: the SDK sends `hello` at once after it connects (S2, S3). It does not connect again
+  at once after the core closed it, or it waits longer each time: two processes with one plugin
+  id would else push each other out without end (R1).
+* **T15**: the rule of R1 joins the list of proofs.
 
 ## Alternatives Considered
 
@@ -232,8 +307,8 @@ order of the last two is free.
 * **R4 changes what a running setup does.** A bot whose list of rooms is empty stops reacting.
   *Mitigation*: nothing runs yet; the runtime (T12) fills the list from the configuration. See
   Open Questions.
-* **R1 lets two plugins with one id push each other out without end.** *Mitigation*: the socket
-  logs each connection and each end, with the cause `Closed`.
+* **R1 lets two plugins with one id push each other out without end.** *Mitigation*: the notes
+  for T12 (a log line with the plugin id) and T13 (no fast reconnect).
 * **C1 and C3 change the public API of `hera-proto`.** *Mitigation*: no plugin SDK exists yet
   (T13). `CHANGELOG.md` names the changes.
 * **S1 lets a peer without the token fill all 64 places.** Each place is free again after 10
@@ -241,7 +316,8 @@ order of the last two is free.
   *Mitigation*: the deployment puts the port on a network that only plugins reach. Accepted.
 * **The Kani harnesses cannot be run on the development machine.** Kani is not installed there.
   *Mitigation*: the job `kani` of the pull request runs them, and the pull request is not merged
-  while it fails.
+  while it fails. If a new harness does not finish there, it is made smaller or removed, and
+  `docs/verification.md` says so.
 
 ## Additional Resources
 
@@ -260,8 +336,10 @@ order of the last two is free.
 ## Detailed Implementation Plan
 
 The lint rules deny `unwrap`, `expect`, `panic!`, `todo!` and `unimplemented!`; test modules
-allow `unwrap` only. Each case is written first and seen to fail. Each pull request updates the
-README of its directory, `CHANGELOG.md`, and the Known limits list.
+allow `unwrap` only. Each case that tests a fix is written first and seen to fail. A case that
+fixes what the code does already (router case 4 before R6 changes the text, socket case 2) is
+marked as such. Each pull request updates the README of its directory, `CHANGELOG.md`, and the
+Known limits list.
 
 ### Target Files to Create/Modify
 
@@ -274,81 +352,112 @@ README of its directory, `CHANGELOG.md`, and the Known limits list.
 **Router cases:**
 
 1. Connection 1 is authenticated as `ping`. A correct `hello` with `ping` on connection 2 gives
-   `CloseConnection(1)` and a success response to 2. The state has connection 2 only.
+   `CloseConnection(1)` and a success response to 2. The state has connection 2 only. A later
+   request on connection 1 gives no action, and `PluginDisconnected(1)` leaves connection 2 as
+   it is.
 2. A `hello` with a wrong token gives `CloseConnection`, and the connection is no longer in the
    state. The same for a first request that is not `hello`.
 3. After case 2, a correct `hello` for the same connection gives no action, and the state has no
-   connection. A request `rooms` for a connection that was never connected gives no action.
+   connection. The same when that `hello` names the id of a connection that is authenticated:
+   that connection stays. A request `rooms` for a connection that was never connected gives no
+   action.
 4. A second `hello` on an authenticated connection gives the failure response
-   `unknown request`, and the connection stays authenticated.
+   `already authenticated`, and the connection stays authenticated.
 5. With `rooms` = {`!r:hs`}: a message, a reaction and a redaction in `!other:hs` give no
    action, also when a plugin is subscribed and has a command that fits. The same events in
    `!r:hs` give their actions.
-6. With `rooms` = {`!r:hs`}: each of `message`, `reply`, `react`, `redact` and `members` for
-   `!other:hs` gives one failure response with `room not allowed`, and no other action.
+6. With `rooms` = {`!r:hs`}: each of `message`, `message_formatted`, `reply`, `react`, `redact`
+   and `members` for `!other:hs` gives one failure response with `room not allowed`, and no
+   other action. The same requests for `!r:hs` give their actions.
 7. With an empty command prefix, the message `ping` gives the `MESSAGE` event to a subscriber
    and no command to a plugin that registered `ping`.
+8. A request `message` with no parameters for a connection whose room list is empty gives the
+   old error for wrong parameters, not `room not allowed`.
 
-The tests that exist use the rooms `!r:hs`, `!a:hs` and `!b:hs`. Their state helper gets these
-three rooms.
+Three tests that exist change. `hello_with_bad_token_closes` and
+`hello_rejects_a_plugin_id_with_a_dot` read the connection after the close; they now assert
+that it is not in the state. The state helper of the tests gets the room `!r:hs`.
+`rooms_query_answers_from_state` sets its own two rooms and expects those two; it clears the
+list first.
 
-#### 2. `crates/hera-proto/src/frame.rs`, `message.rs` (Modify), pull request 2
+#### 2. `crates/hera-proto/src/frame.rs`, `message.rs`, and their users (Modify), pull request 2
 
 * **Scope**: `encode_frame`, `frame_bounds`, `FrameError`, `encode_response`, `encode_event`,
-  the Kani harnesses.
-* **Proposed Changes**: C1 to C4. The callers in `router.rs` and the tests of `socket.rs` follow
-  the new types.
+  the Kani harnesses; `reply` and `event_to` of `router.rs`; `FrameReader` of `socket.rs`.
+* **Proposed Changes**: C1 to C6.
 
 **Codec cases:**
 
-1. `encode_frame("{}")` gives `2{}`. `encode_frame("[]")` gives `Unexpected(b'[')`.
-   `encode_frame("")` gives `Unexpected(0)`.
+1. `encode_frame("{}")` gives `2{}`. `encode_frame("{")` gives `1{`, and `frame_bounds` reads
+   it. `encode_frame("[]")` gives `Unexpected(b'[')`. `encode_frame("")` gives `Empty`.
 2. `encode_frame` of a text of `MAX_FRAME` bytes that starts with `{` succeeds, and
    `frame_bounds` reads the result. One byte more gives `Oversize`.
 3. `frame_bounds` of `1048576` (7 digits, no `{`) gives `Ok(None)`. Of `10485760` (8 digits) it
-   gives `Oversize`. Of `00000001` it gives `Oversize`.
-4. `frame_bounds` of `0{` and of `1{` gives `Undersize`. Of `2{}` it gives the payload `{}`.
+   gives `Oversize`. Of `00000001` it gives `Oversize`. The digit limit equals the number of
+   digits of `MAX_FRAME`.
+4. `frame_bounds` of `0{` and of `000{` gives `Empty`. Of `1{` it gives the payload `{`.
 5. `encode_response` of a response whose JSON is longer than `MAX_FRAME` gives
-   `EncodeError::Frame(Oversize)`.
+   `EncodeError::Frame(Oversize)` (compared with `matches!`).
+6. In the router: a response that is too large gives the failure response
+   `response too large` to the same connection and no `CloseConnection`. In the reader of the
+   socket: 8 digits give `Frame(Oversize)`.
+
+The test `reader_refuses_digits_without_a_payload` of `socket.rs` goes, with `MAX_PREFIX` and
+`NoFrame`. `connection_ends_for_bytes_that_are_not_a_frame` keeps its result.
 
 #### 3. `crates/hera-core/src/socket.rs` (Modify), pull request 3
 
-* **Scope**: the constants, `FrameReader`, `Cause`, `accept_loop`, `exchange`.
+* **Scope**: the constants, `FrameReader`, `Cause`, `accept_loop`, `serve`, `exchange`.
 * **Proposed Changes**: S1 to S3.
 
 **Socket cases** (in-memory streams, paused clock):
 
 1. A connection that sends nothing ends after 10 seconds of virtual time, with
    `PluginDisconnected`. At 9 seconds it is still open.
-2. A connection that sent one request and then nothing is still open after one hour.
-3. A first frame with the declared size 4097 and as many bytes ends the connection, and the
-   runtime gets no request. A first frame of 4096 bytes gives its request. A second frame of
-   5000 bytes gives its request too.
-4. With 64 connections open, connection 65 is closed: its client reads the end of the stream,
-   and the runtime gets no `PluginConnected` for it. After one of the 64 ends, a new connection
-   is accepted.
-5. The reader cases that exist still pass: the rule of 32 bytes with no `{` stays.
+2. A connection that sent one request and then nothing is still open after two hours. (The code
+   does this already. The case does not use the helper `within`, whose limit is one hour.)
+3. A connection that sends one byte of a valid frame each 3 seconds ends at 10 seconds.
+4. A first frame with a payload of 4097 bytes, given in one write, ends the connection, and the
+   runtime gets no request. The same frame given one byte at a time: the same result. A first
+   frame with a payload of 4096 bytes gives its request, in one write and one byte at a time.
+5. After a first request, a frame with a payload of 5000 bytes gives its request.
+6. 65 connections are offered with no wait between them. The runtime gets `PluginConnected` 64
+   times, and one client reads the end of its stream. After one of the 64 ends, a new
+   connection is accepted.
 
-#### 4. The READMEs, `CHANGELOG.md`, `docs/verification.md`, `docs/designs/plugin-socket.md`
+The test `connection_ends_when_a_write_takes_too_long` sends a `hello` first, so its end does
+not depend on `HELLO_TIMEOUT`, which has the same value as `WRITE_TIMEOUT`.
 
-* **Scope**: the Known limits lists of `crates/hera-core/src/README.md` and
-  `crates/hera-proto/src/README.md`; Unreleased in `CHANGELOG.md`; the list of harnesses.
+#### 4. The documents
+
+* **Scope**: the Invariants and Known limits of `crates/hera-core/src/README.md` and
+  `crates/hera-proto/src/README.md`; Unreleased in `CHANGELOG.md`; `docs/verification.md`;
+  `docs/designs/plugin-socket.md`; `docs/superpowers/plans/2026-06-26-hera-core.md`; the doc
+  comment of `SocketServer`.
 * **Proposed Changes**: each pull request removes the limits that it fixes, states the new
-  rules under Invariants, and adds its entries to `CHANGELOG.md`. The socket design gets one
-  line that points to this document for the three new limits.
+  rules under Invariants, and adds its entries to `CHANGELOG.md` (see "The contract"). The
+  codec pull request updates the list of harnesses and the text on `decode_frame` in
+  `docs/verification.md`, and the "32 bytes" rule in both READMEs and in the socket design. The
+  socket design gets a note at its Risks that points to this document. The plan gets the notes
+  of "Consequences for later tasks", and its notes about #32 and the size of a frame are
+  updated.
 
 ### Verification Plan
 
 * **Compilation/Build**: `cargo build --all --all-features`
 * **Unit Tests**: `cargo test --all --all-features`
-* **Check of the tests**: once for each pull request, by hand, each change undone before the
-  next. Commit first.
-  * Router: remove the step of R2; case 2 must fail. Accept a `hello` for an unknown connection;
-    case 3 must fail. Remove the room check from `decide_matrix`; case 5 must fail.
-  * Codec: remove the digit limit; case 3 must fail. Remove the check of `{` from
-    `encode_frame`; case 1 must fail.
-  * Socket: remove the time limit; case 1 must fail. Apply the size limit to each frame; case 3
-    must fail. Remove the connection limit; case 4 must fail.
+* **Check of the tests**: once for each pull request, by hand, each change undone with a second
+  edit before the next. Commit first.
+  * Router: remove the step of R2 (case 2 must fail); accept a `hello` for an unknown connection
+    (case 3); accept a second connection with the same id and keep the first (case 1); remove
+    the room check from `decide_matrix` (case 5); remove it from the requests (case 6); read a
+    command with an empty prefix (case 7).
+  * Codec: remove the digit limit (case 3); remove the check of `{` from `encode_frame`
+    (case 1); remove its check of the size (case 2); accept the size 0 (case 4); close on a
+    response that is too large (case 6).
+  * Socket: remove the time limit (case 1); start the time again at each read (case 3); apply
+    the size limit to each frame (case 5); remove the size limit (case 4); remove the
+    connection limit (case 6).
 * **Static Analysis & Linting**: `cargo fmt --all -- --check`,
   `cargo clippy --all-targets --all-features -- -D warnings`,
   `RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc --no-deps --all-features`,
