@@ -98,7 +98,9 @@ step it checks these rules:
    connection.
 6. Only a `hello` with the right token authenticates a connection.
 7. A command for admins reaches no plugin when the sender is not an admin.
-8. The plugin id of an authenticated connection never changes.
+8. The plugin id of an authenticated connection does not change. `PluginConnected` with the
+   number of a connection that exists is outside this rule: it puts a new connection, not
+   authenticated, in its place.
 9. No action names a room outside the list of rooms, and an event of such a room gives no
    action.
 10. `decide` changes only the connections.
@@ -115,7 +117,8 @@ step it checks these rules:
 | The bot ignores its own events and events that are not current (`is_current` has a proof). | `inbound_3_message_of_the_bot_gives_nothing`, `inbound_8_an_event_that_is_not_current_gives_nothing` |
 | The size rule of the first frame holds for each split, and only for the first frame. | `reader_takes_a_first_frame_of_the_largest_size_however_it_is_split`, `reader_refuses_a_first_frame_that_is_too_large_however_it_is_split`, `reader_has_no_small_limit_after_the_first_request` |
 | At most 64 connections; 10 seconds for the first request. | `accept_loop_drops_a_connection_over_the_limit`, `connection_without_a_first_request_ends_after_the_time_limit` |
-| A connection whose queue is full is closed. | `connection_ends_at_once_when_its_queue_is_full` |
+| A connection whose queue is full is closed, and so is one whose write takes more than 10 seconds. | `connection_ends_at_once_when_its_queue_is_full`, `connection_ends_when_a_write_takes_too_long` |
+| The socket gives each connection a new number, and sends one connect, then the requests, then one disconnect. Rule 8 of the state walk relies on this. | `connection_numbers_are_separate`, `connection_gives_connect_request_disconnect` |
 | The `Debug` text of `MatrixConfig` shows no secret. | `config_1_debug_shows_no_secret` |
 
 **Rules with no automated check:**
@@ -123,7 +126,7 @@ step it checks these rules:
 | Rule | Checked by |
 | --- | --- |
 | `MatrixClient::run_sync` keeps the result of the last sync as the state of the link. The link proof is about one step and relies on this. | The manual test of T16. |
-| The rest of `MatrixClient`: login, sync, sending. | The manual test of T16. |
+| The rest of `MatrixClient`: login, sync, sending, and the warning for an event that it cannot decrypt, which also uses `is_current`. | The manual test of T16. |
 | The socket does not log frame bytes. | Code review. |
 
 ## How to run it

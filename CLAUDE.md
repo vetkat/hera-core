@@ -38,14 +38,14 @@ No `unwrap()` / `expect()` / `panic!()` / `todo!()` / `unimplemented!()` in non-
 `deny`-level clippy lints in the workspace `Cargo.toml`. Fallible operations return `Result` / `Option`.
 `unsafe` is forbidden workspace-wide.
 
-## Formal verification (Kani, with tests over every state)
+## Formal verification (Kani, with a test over the reachable states)
 
 Verification is a first-class deliverable on the pure parts, alongside unit tests — do it whenever a
 task touches these, even if the issue text is terse. [`docs/verification.md`](docs/verification.md)
 lists each rule and how it is checked; keep it true.
 
-- **`hera-proto` codec** → Kani harnesses: round-trip (`decode(encode(x)) == x`) and panic-freedom over
-  bounded inputs.
+- **`hera-proto` codec** → Kani harnesses: round-trip (`frame_bounds` finds back what `encode_frame`
+  wrote) and panic-freedom over bounded inputs.
 - **Router, socket and transport rules** → Kani cannot finish on `decide` itself (`String`,
   `BTreeMap`, `serde_json`). So put a safety rule in a small function on bytes, `bool`, integers or
   short text, and prove that function with Kani. Examples: property-key namespacing

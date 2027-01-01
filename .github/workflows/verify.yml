@@ -96,7 +96,7 @@ jobs:
           fi
 
           # Build the report.
-          report="$(grep -E 'Checking harness|VERIFICATION:- |Complete - ' /tmp/kani.out || tail -20 /tmp/kani.out)"
+          report="$(grep -E 'Checking harness|VERIFICATION:- |Complete - |^error: [0-9]+ harnesses' /tmp/kani.out || tail -20 /tmp/kani.out)"
           if [ "$rc" -eq 0 ]; then head='✅ all proofs verified'; else head='❌ verification failed'; fi
 
           # Render it on the run's summary page.

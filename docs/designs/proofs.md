@@ -84,8 +84,9 @@ design does three things that the plan does not say:
    Overview. Is that enough until Verus covers the rules about the connections
    (Alternative A)?
 
-Answered on 2027-01-01: the maintainer asked to reword the proof section of `CLAUDE.md`, and
-asked whether Verus can be used on the router. The trial under Alternative A is the answer.
+On 2027-01-01 the maintainer asked to reword the proof section of `CLAUDE.md`, and asked
+whether Verus can be used on the router. The trial under Alternative A answers the second. The
+question above is still open.
 
 ## Critical User Journeys (CUJs)
 
@@ -138,13 +139,17 @@ Notes on what the proofs say and do not say:
   no key in common, and `namespaced_key` builds a key in the namespace of its id. The state
   walk checks the third: each `Property` action of `decide` has such a key. The store tests
   cover the fourth: the store matches keys and prefixes byte for byte.
-* Three proofs have a bound on length: the token, the namespaces and `namespaced_key`. No
+* Four proofs have a bound on length: the token, the plugin id, the namespaces and
+  `namespaced_key`. No
   proof covers longer text or, for `namespaced_key`, bytes outside ASCII. The argument for
   the namespaces is the same for each length: two ids that differ and have no dot cannot both
   be followed by a dot at the start of one key. `namespaced_key` is three appends, which do
-  not depend on the bytes. These are arguments, not checks.
-* `command_verdict` is a table of 8 rows. A test over 8 inputs would check the same. It has a
-  Kani proof because `CLAUDE.md` names admin gating as a rule for verification.
+  not depend on the bytes. `token_accepted` and `valid_plugin_id` are one comparison and one
+  search of the standard library on bytes, with no path that depends on the length. These are
+  arguments, not checks. A real token and most plugin ids are longer than 4 bytes.
+* `command_verdict` is a table of 8 rows and `link_input` one of 4. A test over those inputs
+  would check the same. `command_verdict` has a Kani proof because `CLAUDE.md` names admin
+  gating as a rule for verification.
 * The link proof is one step. That `Connected` and `Disconnected` take turns over many syncs
   follows from it, if the caller keeps the result of the last sync as the new state. The
   caller does that with one `swap` in `MatrixClient::run_sync`, which has no automated test.
@@ -185,7 +190,10 @@ After each step it checks:
    connection and does not change another connection.
 6. Only a `hello` with the right token authenticates a connection.
 7. A command for admins reaches no plugin when the sender is not an admin.
-8. The plugin id of an authenticated connection never changes.
+8. The plugin id of an authenticated connection does not change. One input is outside this
+   rule: `PluginConnected` with the number of a connection that exists puts a new connection,
+   not authenticated, in its place. The socket gives each connection a new number, so the
+   runtime does not send that input.
 9. No action names a room outside the list of rooms, and an event of such a room gives no
    action.
 10. `decide` changes only the connections.
@@ -197,7 +205,9 @@ they are. A new kind of `Input` is not in the state walk until someone adds it t
 
 Eleven mutation checks were run on the router. Ten made the state walk fail. One did not (the
 router accepted a wrong token), so rule 6 was added; then it failed too. Eight more mutation
-checks, one for each place where `decide` calls a proved function, each made a test fail.
+checks were run on the router, where it calls a proved function or a helper. Each made
+a test fail. [The plan](../superpowers/plans/2027-01-01-proofs.md) lists them. The places in
+`socket.rs` and `matrix.rs` that call a proved function had no mutation check here.
 
 ### What has no proof
 
@@ -263,7 +273,7 @@ A test that gives `decide` long random lists of inputs and checks the same rules
 ## Risks & Mitigations
 
 * **Risk:** a reader takes "proved" for more than it is. *Mitigation:* `docs/verification.md`
-  has one table for the proofs and one for the rules without a proof, and says of the state
+  has one table for the proofs and lists for the rules without a proof, and says of the state
   walk that it is a test.
 * **Risk:** `MatrixClient::run_sync` keeps the link state with one `swap`, and nothing
   automated checks it. The link proof is about one step only. *Mitigation:* the manual test of
@@ -292,7 +302,7 @@ A test that gives `decide` long random lists of inputs and checks the same rules
 
 * A ping of the protocol would add inputs and a time rule to the router; the state walk needs
   them then.
-* Verus for the rules about the connections, and then for the three proofs with a bound on
+* Verus for the rules about the connections, and then for the four proofs with a bound on
   length. See Alternative A.
 
 --------------------------------------------------------------------------------
