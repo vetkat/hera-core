@@ -1102,6 +1102,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "hera-conn",
+ "hera-plugin-ping",
  "hera-proto",
  "hera-rs",
  "matrix-sdk",
