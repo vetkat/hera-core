@@ -1,29 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A plugin connection's unique id within the router.
-pub type ConnId = u64;
-
-/// Dispatch constraints registered for a plugin command.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CommandReg {
-    /// Only admins may invoke this command.
-    pub admin_only: bool,
-    /// If set, the command is only dispatched in these rooms.
-    pub rooms: Option<BTreeSet<String>>,
-}
-
-/// Per-connection state for one plugin.
-#[derive(Debug, Clone, Default)]
-pub struct Connection {
-    /// The plugin's self-declared id, set once it authenticates.
-    pub plugin_id: Option<String>,
-    /// Whether the plugin has completed the `hello` handshake.
-    pub authed: bool,
-    /// Event names the plugin is subscribed to.
-    pub subscriptions: BTreeSet<String>,
-    /// Commands the plugin has registered, keyed by keyword.
-    pub commands: BTreeMap<String, CommandReg>,
-}
+// The types of a connection are in `hera-conn`, with the steps on the map of connections that
+// Verus proves.
+pub use hera_conn::{CommandReg, ConnId, Connection};
 
 /// The router's entire mutable state. Pure data — no I/O handles.
 #[derive(Debug, Clone, Default)]

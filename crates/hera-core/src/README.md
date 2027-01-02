@@ -157,6 +157,10 @@ and `DISCONNECT`.
 
 ## Invariants
 
+The router changes the map of connections only through `hera_conn::connect`, `disconnect`,
+`claim` and `forget`, which have a Verus proof. Do not write to `state.connections` in another
+way.
+
 How each rule is checked, by a Kani proof, by the test over every reachable state of the router
 or by a unit test, is in [`docs/verification.md`](../../../docs/verification.md). When you change
 a rule here, keep its proof or its test, and add a new kind of `Input` to the list of inputs of

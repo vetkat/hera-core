@@ -13,11 +13,11 @@ use std::collections::BTreeMap;
 pub fn decide(state: &mut RouterState, input: Input) -> Vec<Action> {
     let actions = match input {
         Input::PluginConnected(id) => {
-            state.connections.insert(id, Connection::default());
+            hera_conn::connect(&mut state.connections, id);
             vec![]
         }
         Input::PluginDisconnected(id) => {
-            state.connections.remove(&id);
+            hera_conn::disconnect(&mut state.connections, id);
             vec![]
         }
         Input::PluginRequest(id, req) => decide_request(state, id, req),
@@ -28,19 +28,18 @@ pub fn decide(state: &mut RouterState, input: Input) -> Vec<Action> {
 }
 
 /// Removes each connection that `actions` asks to close.
+///
+/// `hera_conn::forget` does the removal, and Verus proves it: no id that it gets is in the map
+/// after the call, and no other connection changes.
 fn forget_closed(connections: &mut BTreeMap<ConnId, Connection>, actions: &[Action]) {
-    for action in actions {
-        if let Action::CloseConnection(id) = action {
-            connections.remove(id);
-        }
-    }
-}
-
-/// Tells if a connection other than `me` has the plugin id `want`.
-fn plugin_id_in_use(connections: &BTreeMap<ConnId, Connection>, me: ConnId, want: &str) -> bool {
-    connections
+    let closed: Vec<ConnId> = actions
         .iter()
-        .any(|(other, conn)| *other != me && conn.plugin_id.as_deref() == Some(want))
+        .filter_map(|action| match action {
+            Action::CloseConnection(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    hera_conn::forget(connections, &closed);
 }
 
 /// The token rule of `hello`: the core has a token, and the plugin gave the same bytes.
@@ -157,13 +156,10 @@ fn decide_hello(state: &mut RouterState, id: u64, req: Request) -> Vec<Action> {
         return vec![Action::CloseConnection(id)];
     }
     // One connection for each plugin id, and the first one stays: a second process with the same
-    // id cannot push a plugin out. The id is free again when its connection ends.
-    if plugin_id_in_use(&state.connections, id, plugin_id) {
+    // id cannot push a plugin out. The id is free again when its connection ends. Verus proves
+    // this step in `hera_conn::claim`.
+    if !hera_conn::claim(&mut state.connections, id, plugin_id.to_owned()) {
         return vec![Action::CloseConnection(id)];
-    }
-    if let Some(conn) = state.connections.get_mut(&id) {
-        conn.authed = true;
-        conn.plugin_id = Some(plugin_id.to_owned());
     }
     vec![reply(id, Response::ok("hello"))]
 }
@@ -1733,11 +1729,12 @@ mod tests {
                         "{context}"
                     );
                 }
-                for (other, conn) in &before.connections {
-                    if other != id {
-                        let kept = after.connections.get(other).map(|c| format!("{c:?}"));
-                        assert_eq!(kept, Some(format!("{conn:?}")), "{context}");
-                    }
+            }
+            // A request changes no other connection, authenticated or not.
+            for (other, conn) in &before.connections {
+                if other != id {
+                    let kept = after.connections.get(other).map(|c| format!("{c:?}"));
+                    assert_eq!(kept, Some(format!("{conn:?}")), "{context}");
                 }
             }
         }

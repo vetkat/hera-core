@@ -11,6 +11,7 @@ name = "hera"
 path = "src/main.rs"
 
 [dependencies]
+hera-conn = { path = "../hera-conn" }
 hera-proto = { path = "../hera-proto" }
 serde.workspace = true
 serde_json.workspace = true
