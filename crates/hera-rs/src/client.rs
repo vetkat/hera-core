@@ -620,8 +620,11 @@ mod tests {
         })
         .await;
         assert!(matches!(result, Err(Error::Protocol(_))));
-        assert!(matches!(plugin.rooms().await, Err(Error::Unusable)));
-        assert!(matches!(plugin.next_event().await, Err(Error::Unusable)));
+        assert!(matches!(within(plugin.rooms()).await, Err(Error::Unusable)));
+        assert!(matches!(
+            within(plugin.next_event()).await,
+            Err(Error::Unusable)
+        ));
     }
 
     #[test]
@@ -651,7 +654,7 @@ mod tests {
             })
             .await;
             assert!(matches!(result, Err(Error::Closed)), "{partial:?}");
-            assert!(matches!(plugin.rooms().await, Err(Error::Unusable)));
+            assert!(matches!(within(plugin.rooms()).await, Err(Error::Unusable)));
         }
     }
 
@@ -689,8 +692,8 @@ mod tests {
         let (mut plugin, mut core) = ready().await;
         let limit = tokio::time::timeout(Duration::from_secs(5), plugin.members("!r:hs"));
         assert!(limit.await.is_err());
-        assert_eq!(core.request().await.unwrap().action, "members");
-        let error = plugin.rooms().await.unwrap_err();
+        assert_eq!(within(core.request()).await.unwrap().action, "members");
+        let error = within(plugin.rooms()).await.unwrap_err();
         assert!(matches!(error, Error::Unusable));
         assert!(error.is_fatal());
     }
@@ -712,7 +715,7 @@ mod tests {
         })
         .await;
         assert!(matches!(result, Err(Error::Overrun)));
-        assert!(matches!(plugin.rooms().await, Err(Error::Unusable)));
+        assert!(matches!(within(plugin.rooms()).await, Err(Error::Unusable)));
     }
 
     #[tokio::test(start_paused = true)]
@@ -756,7 +759,10 @@ mod tests {
             within(plugin.next_event()).await,
             Err(Error::Protocol(_))
         ));
-        assert!(matches!(plugin.next_event().await, Err(Error::Unusable)));
+        assert!(matches!(
+            within(plugin.next_event()).await,
+            Err(Error::Unusable)
+        ));
     }
 
     #[tokio::test(start_paused = true)]
@@ -767,7 +773,10 @@ mod tests {
             within(plugin.next_event()).await,
             Err(Error::Protocol(_))
         ));
-        assert!(matches!(plugin.next_event().await, Err(Error::Unusable)));
+        assert!(matches!(
+            within(plugin.next_event()).await,
+            Err(Error::Unusable)
+        ));
 
         let (mut plugin, core) = ready().await;
         drop(core);
@@ -775,7 +784,10 @@ mod tests {
             within(plugin.next_event()).await,
             Err(Error::Closed)
         ));
-        assert!(matches!(plugin.next_event().await, Err(Error::Unusable)));
+        assert!(matches!(
+            within(plugin.next_event()).await,
+            Err(Error::Unusable)
+        ));
     }
 
     #[tokio::test(start_paused = true)]
@@ -790,8 +802,14 @@ mod tests {
         })
         .await;
         assert!(matches!(result, Err(Error::Protocol(_))));
-        assert_eq!(plugin.next_event().await.unwrap(), PluginEvent::Connect);
-        assert!(matches!(plugin.next_event().await, Err(Error::Unusable)));
+        assert_eq!(
+            within(plugin.next_event()).await.unwrap(),
+            PluginEvent::Connect
+        );
+        assert!(matches!(
+            within(plugin.next_event()).await,
+            Err(Error::Unusable)
+        ));
     }
 
     #[tokio::test(start_paused = true)]
@@ -983,6 +1001,6 @@ mod tests {
         })
         .await;
         assert!(matches!(result, Err(Error::Protocol(_))));
-        assert!(matches!(plugin.rooms().await, Err(Error::Unusable)));
+        assert!(matches!(within(plugin.rooms()).await, Err(Error::Unusable)));
     }
 }
