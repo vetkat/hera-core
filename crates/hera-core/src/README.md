@@ -10,22 +10,27 @@ of these itself. `state.rs`, `input.rs` and `action.rs` hold the types.
 
 `traits.rs` holds the trait `PropertyStore`, the key-value store for the state of plugins.
 `store.rs` holds its two implementations: `SqliteStore` for production and `MemStore` for tests.
-Nothing connects the store to the router yet.
+The runtime performs the store actions of the router on it.
 
 `socket.rs` holds the plugin socket. `SocketServer` accepts TCP connections, gives each a number,
 turns the bytes of a plugin into `Input` values and sends them into a channel. `Writers` is the
 table of open connections; it implements the trait `PluginSocket` of `traits.rs`, which the
-runtime will use to send a frame to a plugin or to close a connection. Nothing connects the socket
-to the router yet.
+runtime uses to send a frame to a plugin or to close a connection.
 
 `matrix.rs` holds the Matrix transport. `MatrixClient` is one device of the Matrix account of the
 bot, on the crate `matrix-sdk`. It turns the events of Matrix into `Input` values and sends them
 into a channel, and it implements the trait `MatrixTransport` of `traits.rs`, which the runtime
-will use to send to a room and to look up the members of one. `FakeMatrix` in `traits.rs` is the
-implementation for tests. Nothing connects the transport to the router yet.
+uses to send to a room and to look up the members of one. `FakeMatrix` in `traits.rs` is the
+implementation for tests.
 
-Only the runtime is not in this directory yet. The task T12 in
-[ROADMAP.md](../../../ROADMAP.md) adds it. The designs are in
+`runtime.rs` holds the loop. `run` owns the router state: for each input it calls `decide` and
+performs each action. It waits for the property store. Sends to Matrix and member queries go
+into a queue of 64 entries, and one worker performs them in order, so the loop never waits for
+the homeserver. `config.rs` reads the configuration from environment variables. `main.rs` is
+the binary `hera`: it builds the real parts and runs them until SIGINT, SIGTERM or the end of
+one part. No test runs `main.rs`.
+
+The designs are in [docs/designs/runtime.md](../../../docs/designs/runtime.md),
 [docs/designs/property-store.md](../../../docs/designs/property-store.md),
 [docs/designs/plugin-socket.md](../../../docs/designs/plugin-socket.md),
 [docs/designs/matrix-transport.md](../../../docs/designs/matrix-transport.md) and
@@ -35,7 +40,7 @@ Only the runtime is not in this directory yet. The task T12 in
 
 `lib.rs`
 
-- `pub mod action`, `pub mod input`, `pub mod matrix`, `pub mod router`, `pub mod socket`,
+- `pub mod action`, `pub mod config`, `pub mod input`, `pub mod matrix`, `pub mod router`, `pub mod runtime`, `pub mod socket`,
   `pub mod state`, `pub mod store`, `pub mod traits`. The crate root re-exports nothing.
 
 `router.rs`
@@ -57,7 +62,7 @@ Only the runtime is not in this directory yet. The task T12 in
 
 `action.rs`
 
-- `pub enum Action { ToPlugin(ConnId, Vec<u8>), Matrix(MatrixAction), Property { conn, did, op }, MembersQuery { conn, did, room }, CloseConnection(ConnId) }`
+- `pub enum Action { ToPlugin(ConnId, Vec<u8>), Matrix(MatrixAction), Send { conn, did, action }, Property { conn, did, op }, MembersQuery { conn, did, room }, CloseConnection(ConnId) }`
 - `pub enum MatrixAction { Message { room, body }, MessageFormatted { room, plain, html }, Reply { room, in_reply_to, body }, React { room, target, emoji }, Redact { room, target, reason } }`
 - `pub enum PropertyOp { Get { key }, Set { key, value }, Delete { key }, Keys { prefix } }`
 
@@ -114,7 +119,7 @@ Requests that a plugin can send. `decide_hello` handles `hello`, `decide_command
 | `hello` | token, plugin id | Authenticates the connection. |
 | `subscribe`, `unsubscribe` | event names | Changes the subscriptions of the connection. |
 | `command` | keyword, optional `{admin_only, rooms}` | Registers a command keyword. |
-| `message` | room, body | `MatrixAction::Message` |
+| `message` | room, body | `Action::Send` with `MatrixAction::Message`. The caller sends the response, as for each send below. |
 | `message_formatted` | room, plain, html | `MatrixAction::MessageFormatted` |
 | `reply` | room, event id, body | `MatrixAction::Reply` |
 | `react` | room, event id, emoji | `MatrixAction::React` |
@@ -128,6 +133,27 @@ Requests that a plugin can send. `decide_hello` handles `hello`, `decide_command
 
 Events that the router sends to plugins: `MESSAGE`, `REACTION`, `REDACTION`, `COMMAND`, `CONNECT`
 and `DISCONNECT`.
+
+`config.rs`
+
+- `pub struct Config { matrix, plugin_token, property_db, listen_addr, admins, rooms, command_prefix }`.
+  Its `Debug` text shows no secret.
+  - `Config::from_env() -> Result<Config, ConfigError>` reads the environment of the process.
+  - `Config::from_lookup(get) -> Result<Config, ConfigError>` is the same over a function, with
+    no I/O.
+  - `warnings(&self) -> Vec<String>`: the texts for an empty list of rooms, an empty command
+    prefix and a listen address that is not loopback.
+  - `router_state(&self) -> RouterState`: the state that the router starts with.
+- `pub enum Lookup { Absent, NotText, Value(String) }`
+- `pub enum ConfigError { Missing(name), NotText(name), Invalid(name, reason) }`. Its text names
+  the variable and shows no value.
+
+`runtime.rs`
+
+- `pub struct Effects { socket, matrix, store }`: the three effect traits, each in an `Arc`.
+- `pub async fn run(state: RouterState, inbound: mpsc::Receiver<Input>, effects: Effects)`. It
+  returns when `inbound` is closed and the Matrix worker has done what was in its queue. It
+  starts no task.
 
 ## Invariants
 
@@ -278,6 +304,15 @@ Known limits. The code does not check these:
 - `SocketServer::run`, which joins the TCP listener to the accept loop and turns on keepalive,
   has no test: the tests use no real socket. The loop has tests. The keepalive settings were
   read back from a real socket by hand on 2027-01-01.
+
+- The runtime never prints an action, a property value or the router state in a log line: they
+  hold message text and the plugin token. For a `hello` that is refused, the log shows the
+  plugin id only when it is a valid id of at most 64 characters and is not the token.
+- The loop waits for the property store and never for Matrix. A full Matrix queue (64 entries)
+  gives the failure `busy` for a send of a plugin and for a `members` request. `ok` for a send
+  means that it is in the queue.
+- The responses to one plugin come in the order of its requests, but for `members`, which names
+  its room.
 
 ## Side Effects
 

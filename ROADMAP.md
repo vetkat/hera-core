@@ -22,7 +22,7 @@ when the `ping` plugin answers `!ping` with `pong` in a real Matrix room.
 - [x] T9: the `PropertyStore` trait, the SQLite store and the in-memory fake ([#2](https://github.com/vetkat/hera-core/issues/2))
 - [x] T10: the plugin socket server ([#3](https://github.com/vetkat/hera-core/issues/3))
 - [x] T11: the Matrix transport on `matrix-sdk` ([#4](https://github.com/vetkat/hera-core/issues/4))
-- [ ] T12: the configuration, the runtime loop and `main` ([#5](https://github.com/vetkat/hera-core/issues/5))
+- [x] T12: the configuration, the runtime loop and `main` ([#5](https://github.com/vetkat/hera-core/issues/5))
 - [ ] T13: `hera-rs`, the Rust plugin SDK ([#6](https://github.com/vetkat/hera-core/issues/6))
 - [ ] T14: `hera-plugin-ping` and the test of the full loop ([#8](https://github.com/vetkat/hera-core/issues/8))
 - [x] T15: machine-checked proofs of property namespacing, admin gating, the first-frame rule
@@ -51,6 +51,9 @@ These are out of scope for 0.1.0, as the plan says.
 - A type for the map of connections that the router can change only through the functions with
   a Verus proof. See Future Improvements in
   [the design](docs/designs/verus-connections.md).
+- A limit for each plugin in the queue of sends to Matrix, so that one busy plugin cannot cause
+  `busy` for the others ([#48](https://github.com/vetkat/hera-core/issues/48)). Build it if the
+  `busy` response is not enough.
 - Calls from one plugin to another.
 - Plugin SDKs for languages other than Rust.
 - Plugins other than `ping`.

@@ -293,7 +293,7 @@ impl SocketServer {
     }
 
     /// The accept loop, over any source of connections. `accept` gives the next connection.
-    async fn accept_loop<S, F, Fut>(self, mut accept: F)
+    pub(crate) async fn accept_loop<S, F, Fut>(self, mut accept: F)
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
         F: FnMut() -> Fut,

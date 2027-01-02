@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[[bin]]
+name = "hera"
+path = "src/main.rs"
+
 [dependencies]
 hera-conn = { path = "../hera-conn" }
 hera-proto = { path = "../hera-proto" }
