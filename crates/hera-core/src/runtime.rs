@@ -43,7 +43,7 @@ enum Job {
 /// What the store gave for one operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StoreResult {
-    /// A `set` or a `delete` is done.
+    /// The store did a `set` or a `delete`.
     Done,
     /// The value of a `get`, or `None` when the key does not exist.
     Value(Option<String>),
@@ -88,7 +88,7 @@ fn property_response(did: &str, result: StoreResult, plugin_id: &str) -> Respons
 }
 
 /// The response to a `members` request for `room`. It names the room, so that a plugin can
-/// pair it with its request. The members are sorted by bytes.
+/// pair it with its request. The members are in the order of their bytes.
 fn members_response(
     did: &str,
     room: &str,
@@ -108,10 +108,10 @@ fn members_response(
 
 /// For a `hello` request: its connection, and the plugin id as the log can show it.
 ///
-/// The id is text of a peer that has not proved the token. The log shows it only when it is
-/// a valid plugin id of at most 64 characters and is not the token: a plugin that gives its
-/// parameters in the wrong order must not get its token logged. In each other case the text is
-/// `<invalid>`.
+/// The id is text of a peer that did not prove the token yet. The log shows it only when it is
+/// a valid plugin id of at most 64 characters and is not the token. A plugin that gives its
+/// parameters in the wrong order must not find its token in the log. In each other case the
+/// text is `<invalid>`.
 fn hello_plugin_id(input: &Input, token: &str) -> Option<(ConnId, String)> {
     let Input::PluginRequest(conn, request) = input else {
         return None;
@@ -163,7 +163,7 @@ fn perform_on_socket(socket: &dyn PluginSocket, action: Action) {
     }
 }
 
-/// Runs one operation on the store. An error of the store is logged here.
+/// Runs one operation on the store. This function logs an error of the store.
 async fn run_on_store(store: &dyn PropertyStore, conn: ConnId, op: PropertyOp) -> StoreResult {
     let result = match op {
         PropertyOp::Get { key } => store.get(&key).await.map(StoreResult::Value),
@@ -239,7 +239,7 @@ async fn step(state: &mut RouterState, input: Input, effects: &Effects, queue: &
 }
 
 /// The Matrix worker: performs the jobs one at a time, in the order of the queue, until the
-/// queue is closed and empty.
+/// loop closed the queue and the queue is empty.
 async fn matrix_worker(
     mut jobs: mpsc::Receiver<Job>,
     matrix: Arc<dyn MatrixTransport>,
@@ -273,8 +273,8 @@ async fn matrix_worker(
 /// entries, and one worker performs them in order. When that queue is full, a send of a plugin
 /// and a `members` request get the failure response `busy`.
 ///
-/// The worker is part of this future, and no task is started. The function returns when
-/// `inbound` is closed and the worker has performed what was in the queue.
+/// The worker is part of this future, and the function starts no task. The function returns
+/// when the senders closed `inbound` and the worker performed what was in the queue.
 pub async fn run(mut state: RouterState, mut inbound: mpsc::Receiver<Input>, effects: Effects) {
     let (queue, jobs) = mpsc::channel(MATRIX_QUEUE);
     let worker = matrix_worker(jobs, effects.matrix.clone(), effects.socket.clone());
@@ -392,8 +392,8 @@ mod tests {
         }
     }
 
-    /// Waits for `future`, and fails the test when it does not finish. The clock of the tests
-    /// is paused: it jumps ahead when each task waits, so a test that hangs fails at once.
+    /// Waits for `future`, and fails the test when it does not finish. The tests pause the
+    /// clock: it jumps ahead when each task waits, so a test that hangs fails at once.
     async fn within<F: std::future::Future>(future: F) -> F::Output {
         tokio::time::timeout(std::time::Duration::from_secs(5), future)
             .await
@@ -743,7 +743,7 @@ mod tests {
         bench
             .call(1, "message", vec![json!(ROOM), json!("lost")])
             .await;
-        // A members query after the send shows that the worker has done the send.
+        // A members query after the send shows that the worker did the send.
         let failed = bench.call(1, "members", vec![json!(ROOM)]).await;
         assert_eq!(
             failed,
@@ -827,11 +827,11 @@ mod tests {
         bench.join(1, "ping").await;
         bench.ask(1, "members", vec![json!(ROOM)]).await;
         bench.give(Input::PluginDisconnected(1)).await;
-        // The plugin id is free again only when the loop has taken the disconnect.
+        // The plugin id is free again only after the loop took the disconnect.
         bench.join(2, "ping").await;
         bench.matrix.open();
         // The socket gets the response for connection 1. The real socket drops it: the
-        // connection has ended, and its number is never used again.
+        // connection ended, and no connection gets its number again.
         let (_, rest) = bench.finish().await;
         assert_eq!(rest.len(), 1);
         assert!(matches!(&rest[0], Out::Frame(1, frame) if frame["did"] == json!("members")));
@@ -848,7 +848,7 @@ mod tests {
         }
         let matrix = bench.matrix.clone();
         let finished = tokio::spawn(bench.finish());
-        // The loop has ended its inputs and waits for the worker, which waits at the gate.
+        // The loop ended its inputs and waits for the worker, which waits at the gate.
         for _ in 0..10 {
             tokio::task::yield_now().await;
         }

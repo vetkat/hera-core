@@ -14,7 +14,7 @@ pub trait PropertyStore: Send + Sync {
     /// Returns the value of `key`, or `None` when the key does not exist.
     async fn get(&self, key: &str) -> anyhow::Result<Option<String>>;
 
-    /// Writes `value` under `key`. An old value is replaced.
+    /// Writes `value` under `key`. The new value replaces an old value.
     async fn set(&self, key: &str, value: &str) -> anyhow::Result<()>;
 
     /// Removes `key`. A key that does not exist is not an error.
@@ -23,7 +23,7 @@ pub trait PropertyStore: Send + Sync {
     /// Returns each stored key that starts with `prefix`, and no other key.
     ///
     /// The comparison is byte for byte: no character has a special meaning. The keys are full
-    /// keys, with the prefix still in front. They are sorted in ascending byte order. An empty
+    /// keys, with the prefix still in front. They come in ascending byte order. An empty
     /// prefix returns all keys.
     async fn keys(&self, prefix: &str) -> anyhow::Result<Vec<String>>;
 }
@@ -32,18 +32,18 @@ pub trait PropertyStore: Send + Sync {
 ///
 /// Both methods return at once and return no error. The runtime never waits for a plugin.
 pub trait PluginSocket: Send + Sync {
-    /// Puts `frame` in the queue of connection `conn`. The frame is written after the frames
-    /// that were given before it.
+    /// Puts `frame` in the queue of connection `conn`. The socket writes the frame after the
+    /// frames that it got before.
     ///
-    /// If the connection does not exist, nothing happens: the connection has ended or is closing.
-    /// If the queue is full, the frame is dropped and the connection is closed, as with
+    /// If the connection does not exist, nothing happens: the connection ended or is about to
+    /// end. If the queue is full, the socket drops the frame and closes the connection, as with
     /// [`PluginSocket::close`].
     fn send(&self, conn: ConnId, frame: Vec<u8>);
 
-    /// Closes connection `conn`. Frames that are still in its queue are dropped, and bytes that
-    /// arrive after the close give no request. The runtime gets
+    /// Closes connection `conn`. The socket drops the frames that are still in its queue, and
+    /// bytes that arrive after the close give no request. The runtime gets
     /// [`Input::PluginDisconnected`](crate::input::Input::PluginDisconnected) when the connection
-    /// has ended.
+    /// ended.
     ///
     /// A `close` of a connection that does not exist does nothing.
     fn close(&self, conn: ConnId);
@@ -57,13 +57,18 @@ pub trait PluginSocket: Send + Sync {
 pub trait MatrixTransport: Send + Sync {
     /// Performs one action in a room.
     ///
-    /// Returns an error when the action names a room id or an event id that is not valid, when
-    /// the bot is not joined to the room, when the homeserver refuses the event, and when the
-    /// homeserver does not answer in time. After that last error the result is not known: the
-    /// event can still reach the room. No error is a reason to stop the bot.
+    /// Returns an error in these cases:
+    ///
+    /// - The action names a room id or an event id that is not valid.
+    /// - The bot is not a member of the room.
+    /// - The homeserver refuses the event.
+    /// - The homeserver does not answer in time. After this error the result is not known: the
+    ///   event can still reach the room.
+    ///
+    /// No error is a reason to stop the bot.
     async fn send(&self, action: MatrixAction) -> anyhow::Result<()>;
 
-    /// Returns the Matrix ids of the users who are joined to `room`, in no fixed order.
+    /// Returns the Matrix ids of the members of `room`, in no fixed order.
     ///
     /// Returns an error for a room id that is not valid, and for a room that the bot is not
     /// joined to.
@@ -89,7 +94,7 @@ pub struct FakeMatrix {
 }
 
 impl FakeMatrix {
-    /// Returns the actions that were sent, in order.
+    /// Returns the actions that the fake got, in order.
     pub fn sent(&self) -> Vec<MatrixAction> {
         locked(&self.state).sent.clone()
     }

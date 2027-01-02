@@ -16,9 +16,9 @@ pub enum Input {
 /// A Matrix-originated event delivered to the router.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MatrixInput {
-    /// A message was posted in a room.
+    /// A user posted a message in a room.
     Message {
-        /// Room id the message was posted in.
+        /// The id of the room of the message.
         room: String,
         /// Sender's Matrix id.
         sender: String,
@@ -31,7 +31,7 @@ pub enum MatrixInput {
         /// The thread root event id, if the message is in a thread.
         thread_root: Option<String>,
     },
-    /// A reaction was added to an event.
+    /// A user added a reaction to an event.
     Reaction {
         /// Room id the reaction occurred in.
         room: String,
@@ -42,13 +42,13 @@ pub enum MatrixInput {
         /// The reaction emoji.
         emoji: String,
     },
-    /// An event was redacted.
+    /// A user redacted an event.
     Redaction {
         /// Room id the redaction occurred in.
         room: String,
         /// Sender's Matrix id.
         sender: String,
-        /// The event id that was redacted.
+        /// The id of the redacted event.
         redacted_event_id: String,
     },
     /// The Matrix client connected/synced.

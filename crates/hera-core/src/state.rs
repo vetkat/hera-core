@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 // Verus proves.
 pub use hera_conn::{CommandReg, ConnId, Connection};
 
-/// The router's entire mutable state. Pure data — no I/O handles.
+/// The router's entire mutable state. Pure data, with no I/O handles.
 #[derive(Debug, Clone, Default)]
 pub struct RouterState {
     /// Shared secret a plugin must present in its `hello`.

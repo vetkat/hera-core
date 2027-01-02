@@ -19,7 +19,7 @@ pub type ConnId = u64;
 pub struct CommandReg {
     /// Only admins may invoke this command.
     pub admin_only: bool,
-    /// If set, the command is only dispatched in these rooms.
+    /// If set, the router dispatches the command only in these rooms.
     pub rooms: Option<BTreeSet<String>>,
 }
 
@@ -28,11 +28,11 @@ pub struct CommandReg {
 pub struct Connection {
     /// The plugin's self-declared id, set once it authenticates.
     pub plugin_id: Option<String>,
-    /// Whether the plugin has completed the `hello` handshake.
+    /// True when the plugin completed the `hello` handshake.
     pub authed: bool,
-    /// Event names the plugin is subscribed to.
+    /// The names of the events that the plugin subscribes to.
     pub subscriptions: BTreeSet<String>,
-    /// Commands the plugin has registered, keyed by keyword.
+    /// The commands of the plugin, with the keyword as the key.
     pub commands: BTreeMap<String, CommandReg>,
 }
 
@@ -173,8 +173,8 @@ pub fn forget(connections: &mut BTreeMap<ConnId, Connection>, closed: &[ConnId])
 
 /// The step of `hello`: the connection `me` becomes authenticated with the plugin id `want`.
 ///
-/// The step is refused, and nothing changes, when `me` is not a connection, when `me` has
-/// a plugin id, or when another connection has the id `want`. The plugin ids stay apart. No
+/// The function refuses the step, and nothing changes, when `me` is not a connection, when `me`
+/// has a plugin id, or when another connection has the id `want`. The plugin ids stay apart. No
 /// other connection changes, and `me` keeps its subscriptions and commands.
 pub fn claim(connections: &mut BTreeMap<ConnId, Connection>, me: ConnId, want: String) -> (ok: bool)
     requires

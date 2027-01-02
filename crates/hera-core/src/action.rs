@@ -1,22 +1,22 @@
 use crate::state::ConnId;
 
-/// An effect the router asks the host to perform. The router itself does no I/O.
+/// An effect that the router asks the host to run. The router itself does no I/O.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Send raw framed bytes to the plugin on connection `ConnId`.
     ToPlugin(ConnId, Vec<u8>),
-    /// Perform a Matrix-side effect that no plugin asked for, such as the refusal of a command.
+    /// Run a Matrix-side effect that no plugin asked for, such as the refusal of a command.
     /// No plugin gets a response.
     Matrix(MatrixAction),
-    /// Perform a Matrix-side effect on behalf of a plugin. The router does not know if the host
-    /// can take the action, so the host sends the response: `ok` when it accepts the action,
-    /// and the failure `busy` when it cannot take it now.
+    /// Run a Matrix-side effect for a plugin. The router does not know if the host can take
+    /// the action, so the host sends the response. The host answers `ok` when it accepts the
+    /// action, and the failure `busy` when it cannot take it now.
     Send {
         /// The connection the action is for (and whose response goes back to).
         conn: ConnId,
         /// The action keyword to echo in the response.
         did: String,
-        /// The effect to perform.
+        /// The effect to run.
         action: MatrixAction,
     },
     /// Run a property-store operation on behalf of a plugin.
@@ -25,7 +25,7 @@ pub enum Action {
         conn: ConnId,
         /// The action keyword to echo in the response.
         did: String,
-        /// The store operation to perform.
+        /// The store operation to run.
         op: PropertyOp,
     },
     /// Look up the members of a room on behalf of a plugin. The router cannot answer this from its
@@ -42,7 +42,7 @@ pub enum Action {
     CloseConnection(ConnId),
 }
 
-/// A Matrix-side effect the host should carry out.
+/// A Matrix-side effect that the host must run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MatrixAction {
     /// Send a plain-text message to a room.

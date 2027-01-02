@@ -6,10 +6,10 @@ use hera_proto::message::{encode_event, encode_response, EncodeError, Event, Req
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// Pure decision function. Mutates `state`; performs NO I/O.
+/// Pure decision function. Mutates `state`, and performs NO I/O.
 ///
 /// A connection that the result asks to close is no longer in `state` when this returns. So
-/// nothing that such a connection still sends is handled.
+/// the router handles nothing that such a connection still sends.
 pub fn decide(state: &mut RouterState, input: Input) -> Vec<Action> {
     let actions = match input {
         Input::PluginConnected(id) => {
@@ -44,8 +44,8 @@ fn forget_closed(connections: &mut BTreeMap<ConnId, Connection>, actions: &[Acti
 
 /// The token rule of `hello`: the core has a token, and the plugin gave the same bytes.
 ///
-/// With no token in the configuration, no `hello` is accepted. Without that rule, a `hello`
-/// with no token would match the empty one.
+/// With no token in the configuration, the rule accepts no `hello`. Without that rule, a
+/// `hello` with no token would match the empty one.
 fn token_accepted(configured: &[u8], given: &[u8]) -> bool {
     !configured.is_empty() && configured == given
 }
@@ -109,11 +109,11 @@ const SHORT_DID: usize = 64;
 ///
 /// A response that is larger than a frame becomes the failure response `response too large`.
 /// The plugin chose the text of `did`, so that response carries only the start of it. The
-/// connection closes only if a response cannot be encoded at all.
+/// connection closes only if the codec cannot encode a response at all.
 pub(crate) fn reply(id: u64, r: Response) -> Action {
     let encoded = match encode_response(&r) {
         Err(EncodeError::Frame(FrameError::Oversize)) => {
-            // The cut is between characters: `chars` never splits one.
+            // The cut falls between characters: `chars` never splits one.
             let did: String = r
                 .did
                 .iter()
@@ -132,7 +132,7 @@ pub(crate) fn reply(id: u64, r: Response) -> Action {
 
 fn decide_request(state: &mut RouterState, id: u64, req: Request) -> Vec<Action> {
     // A connection that is not in the state is one that the router asked to close, or one that
-    // the runtime never announced. Nothing is done for it, whatever it sends.
+    // the runtime never announced. The router does nothing for it, for each thing that it sends.
     let Some(conn) = state.connections.get(&id) else {
         return vec![];
     };
@@ -149,7 +149,7 @@ fn decide_hello(state: &mut RouterState, id: u64, req: Request) -> Vec<Action> {
     let token = req.params.first().and_then(|v| v.as_str()).unwrap_or("");
     let plugin_id = req.params.get(1).and_then(|v| v.as_str()).unwrap_or("");
     // A plugin id is the first segment of each property key (`<plugin_id>.<key>`). A dot in the id
-    // would let plugin `a` reach the keys of plugin `a.b`, so such an id is refused.
+    // would let plugin `a` reach the keys of plugin `a.b`, so the router refuses such an id.
     if !token_accepted(state.plugin_token.as_bytes(), token.as_bytes())
         || !valid_plugin_id(plugin_id.as_bytes())
     {
@@ -169,7 +169,7 @@ fn decide_authed_request(state: &mut RouterState, id: u64, req: Request) -> Vec<
         // `hello` is valid once.
         "hello" => fail(id, "hello", "already authenticated"),
         "subscribe" => {
-            // invariant: connection exists; decide_request gates on `authed` before reaching here
+            // invariant: the connection exists, because decide_request checks `authed` first
             if let Some(c) = state.connections.get_mut(&id) {
                 for v in &req.params {
                     if let Some(s) = v.as_str() {
@@ -180,7 +180,7 @@ fn decide_authed_request(state: &mut RouterState, id: u64, req: Request) -> Vec<
             vec![reply(id, Response::ok("subscribe"))]
         }
         "unsubscribe" => {
-            // invariant: connection exists; decide_request gates on `authed` before reaching here
+            // invariant: the connection exists, because decide_request checks `authed` first
             if let Some(c) = state.connections.get_mut(&id) {
                 for v in &req.params {
                     if let Some(s) = v.as_str() {
@@ -323,7 +323,7 @@ fn room_of(action: &MatrixAction) -> &str {
     }
 }
 
-/// `actions` if `room` is in the list of rooms of the bot; if not, a failure response only.
+/// `actions` if `room` is in the list of rooms of the bot. If not, a failure response only.
 ///
 /// Each request that names a room goes through here, so no request reaches a room outside the
 /// list.
@@ -348,9 +348,9 @@ fn fail(id: u64, did: &str, error: &str) -> Vec<Action> {
 
 /// A `property` request: `["get"|"delete", key]`, `["set", key, value]` or `["keys", prefix?]`.
 ///
-/// The namespace is enforced here. Each key and prefix that leaves this function begins with
-/// `<plugin_id>.`, where `plugin_id` belongs to the connection. The raw key of the plugin is never
-/// trusted, so a plugin can address only its own keys.
+/// This function enforces the namespace. Each key and prefix that leaves this function begins
+/// with `<plugin_id>.`, where `plugin_id` belongs to the connection. The function never trusts
+/// the raw key of the plugin, so a plugin can address only its own keys.
 fn decide_property(state: &RouterState, id: u64, req: &Request) -> Vec<Action> {
     let Some(plugin_id) = state
         .connections
@@ -371,7 +371,7 @@ fn decide_property(state: &RouterState, id: u64, req: &Request) -> Vec<Action> {
         }),
         (Some("set"), Some(key)) => req.params.get(2).map(|value| PropertyOp::Set {
             key: namespaced(key),
-            // A string is stored as it is. Any other JSON value is stored as its JSON text.
+            // The store gets a string as it is, and any other JSON value as its JSON text.
             value: match value {
                 Value::String(text) => text.clone(),
                 other => other.to_string(),
@@ -423,7 +423,7 @@ fn decide_command_reg(state: &mut RouterState, id: u64, req: Request) -> Vec<Act
 /// The event `ev` for the connection `id`.
 ///
 /// An event that is larger than a frame gives no action: that plugin does not get it, and its
-/// connection stays. The connection closes only if an event cannot be encoded at all.
+/// connection stays. The connection closes only if the codec cannot encode an event at all.
 fn event_to(id: u64, ev: &Event) -> Option<Action> {
     match encode_event(ev) {
         Ok(bytes) => Some(Action::ToPlugin(id, bytes)),
@@ -600,10 +600,10 @@ fn decide_matrix(state: &mut RouterState, m: MatrixInput) -> Vec<Action> {
     }
 }
 
-// Run with `cargo kani -p hera-core` (CI does this; see docs/verification.md). Each harness checks
-// one small function for each input within its bound. The tests below show that `decide` uses
-// these functions; `the_safety_rules_hold_in_every_reachable_state` checks the rules on `decide`
-// itself.
+// Run with `cargo kani -p hera-core`. CI does this, see docs/verification.md. Each harness
+// checks one small function for each input within its bound. The tests below show that `decide`
+// uses these functions. `the_safety_rules_hold_in_every_reachable_state` checks the rules on
+// `decide` itself.
 #[cfg(kani)]
 mod proofs {
     use super::*;
@@ -625,8 +625,8 @@ mod proofs {
         assert!(valid_plugin_id(id) == (len > 0 && !has_dot));
     }
 
-    /// A token is accepted exactly when the configured token is not empty and the given token
-    /// has the same length and the same bytes. Tokens of 0 to 4 bytes of any value.
+    /// The rule accepts a token exactly when the configured token is not empty and the given
+    /// token has the same length and the same bytes. Tokens of 0 to 4 bytes of any value.
     #[kani::proof]
     #[kani::unwind(6)]
     fn a_token_is_accepted_only_when_it_is_set_and_equal() {
@@ -1689,13 +1689,13 @@ mod tests {
     /// The safety rules that must hold for one step from `before` with `input` to `after`.
     fn check_step(before: &RouterState, input: &Input, actions: &[Action], after: &RouterState) {
         let context = format!("{input:?} from {:?}", before.connections);
-        // A connection that the router asks to close is forgotten.
+        // The state forgets a connection that the router asks to close.
         for action in actions {
             if let Action::CloseConnection(id) = action {
                 assert!(!after.connections.contains_key(id), "{context}");
             }
         }
-        // A connection is authenticated exactly when it has a plugin id, and no two
+        // A connection has the flag `authed` exactly when it has a plugin id, and no two
         // connections have the same one.
         let mut ids = std::collections::BTreeSet::new();
         for conn in after.connections.values() {
@@ -1708,7 +1708,7 @@ mod tests {
                 assert!(ids.insert(plugin_id.clone()), "{context}");
             }
         }
-        // A frame goes only to a connection that is authenticated.
+        // A frame goes only to a connection with the flag `authed`.
         for (id, _) in frames(actions) {
             assert!(is_authed(after, id), "{context}");
         }
@@ -1824,9 +1824,9 @@ mod tests {
         let inputs = alphabet();
 
         // A walk over each state that any list of these inputs can reach from the start state.
-        // `decide` changes only the connections (`check_step` checks that), so two states with
-        // the same connections behave the same. The number of such states is finite, so the
-        // walk ends.
+        // `decide` changes only the connections, and `check_step` checks that. So two states
+        // with the same connections behave the same. The number of such states is finite, so
+        // the walk ends.
         let mut seen = std::collections::BTreeSet::new();
         let mut todo = vec![start];
         let mut commands_sent = 0;

@@ -25,7 +25,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The wait after an error of `accept`.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
-/// The most connections at one time. A connection more is dropped when it arrives.
+/// The most connections at one time. The server drops one connection more when it arrives.
 const MAX_CONNECTIONS: usize = 64;
 
 /// The time that a connection has for its first complete request. After that it ends.
@@ -107,9 +107,9 @@ impl FrameReader {
                 // than 7 digits, so a peer that sends digits without end is not waited for.
                 //
                 // A first frame of the largest size is complete within this many bytes. With
-                // more bytes and no complete frame, the first frame is too large, however the
-                // peer split it. The complete frame is checked above, so the answer is the same
-                // for each split.
+                // more bytes and no complete frame, the first frame is too large, for each way
+                // that the peer can split it. The code above checks the complete frame, so the
+                // answer is the same for each split.
                 if !self.gave_request && first_frame_too_large(None, self.buf.len()) {
                     return Err(ReadError::FirstFrameTooLarge);
                 }
@@ -123,12 +123,14 @@ impl FrameReader {
 ///
 /// A plugin can be silent for days, so the core cannot end a connection for silence. But when
 /// the machine or the network of a plugin fails, no byte tells the core, and the dead connection
-/// would keep its plugin id for ever. With keepalive the system probes a connection that is
-/// silent for [`KEEPALIVE_IDLE`], and ends it after [`KEEPALIVE_PROBES`] probes without an
-/// answer: the read of the connection task then fails, at most about one minute after the peer
-/// is gone. A plugin needs to do nothing for this; its system answers the probes.
+/// would keep its plugin id for ever.
 ///
-/// An error is logged and not returned: the connection works without keepalive.
+/// With keepalive the system probes a connection that is silent for [`KEEPALIVE_IDLE`], and
+/// ends it after [`KEEPALIVE_PROBES`] probes without an answer. The read of the connection task
+/// then fails. That is at most about one minute after the peer went away. A plugin needs to do
+/// nothing for this. Its system answers the probes.
+///
+/// The function logs an error and does not return it: the connection works without keepalive.
 fn keep_alive(stream: &TcpStream) {
     let keepalive = TcpKeepalive::new()
         .with_time(KEEPALIVE_IDLE)
@@ -141,9 +143,9 @@ fn keep_alive(stream: &TcpStream) {
 
 /// The size rule for the first frame of a connection.
 ///
-/// `complete`: the size of the payload, when the buffer starts with a complete frame; `buffered`
-/// is then not used. If not, `buffered` is the number of bytes in the buffer, without line ends
-/// at its front: they are the start of one frame.
+/// `complete`: the size of the payload, when the buffer starts with a complete frame. The
+/// function then does not use `buffered`. If not, `buffered` is the number of bytes in the
+/// buffer, without line ends at its front: they are the start of one frame.
 ///
 /// A complete frame is too large when its payload is over [`MAX_FIRST_FRAME`]. A frame that is
 /// not complete is too large when the buffer holds more bytes than the largest frame that is
@@ -179,7 +181,7 @@ enum Cause {
     /// The plugin did not take a frame within [`WRITE_TIMEOUT`].
     #[error("the plugin did not take a frame in time")]
     WriteTimeout,
-    /// The inbound channel is closed.
+    /// The runtime closed the inbound channel.
     #[error("the runtime is gone")]
     RuntimeGone,
     /// No complete request came within [`HELLO_TIMEOUT`].
@@ -192,10 +194,10 @@ type Table = HashMap<ConnId, mpsc::Sender<Vec<u8>>>;
 
 /// The table of open connections: what the runtime uses to reach a plugin.
 ///
-/// Each connection has a queue of at most 256 frames. [`PluginSocket::send`] never waits: when
-/// the queue of a connection is full, the plugin is too slow, and the connection is closed. The
-/// write of one frame has 10 seconds; after that the connection ends. A copy of a `Writers` value
-/// shares the table.
+/// Each connection has a queue of at most 256 frames. [`PluginSocket::send`] never waits. When
+/// the queue of a connection is full, the plugin is too slow, and the server closes the
+/// connection. The write of one frame has 10 seconds. After that the connection ends. A copy of
+/// a `Writers` value shares the table.
 #[derive(Debug, Clone, Default)]
 pub struct Writers {
     table: Arc<Mutex<Table>>,
@@ -219,21 +221,21 @@ impl PluginSocket for Writers {
         match sender.try_send(frame) {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Full(_)) => {
-                // The plugin does not take its frames. Waiting would stop the runtime, and
-                // dropping one frame would leave a hole in the stream, so the connection goes.
+                // The plugin does not take its frames. A wait would stop the runtime, and the
+                // loss of one frame would leave a hole in the stream, so the connection goes.
                 table.remove(&conn);
                 tracing::warn!(
                     conn,
                     "the queue of the plugin is full; closing the connection"
                 );
             }
-            // The task of the connection has ended and removes the entry itself.
+            // The task of the connection ended and removes the entry itself.
             Err(mpsc::error::TrySendError::Closed(_)) => {}
         }
     }
 
     fn close(&self, conn: ConnId) {
-        // Dropping the sending end tells the task of the connection to stop.
+        // The drop of the sender tells the task of the connection to stop.
         locked(&self.table).remove(&conn);
     }
 }
@@ -245,14 +247,21 @@ impl PluginSocket for Writers {
 /// runtime gets one [`Input::PluginConnected`], then the requests in the order of the plugin,
 /// then one [`Input::PluginDisconnected`], and nothing after that.
 ///
-/// The limits of one connection: the server holds at most 7 digits and one frame of
-/// [`MAX_FRAME`](hera_proto::frame::MAX_FRAME) bytes that the plugin sent and the runtime did not
-/// take yet; 256 frames can wait for the plugin; the write of one frame has 10 seconds. A
-/// connection that goes over a limit ends.
+/// The limits of one connection:
 ///
-/// The limits for a peer that has not made a request: at most 64 connections exist at one
-/// time, and one more is dropped when it arrives; the first complete request must come within
-/// 10 seconds; the payload of the first frame is at most 4096 bytes.
+/// - The server holds at most 7 digits and one frame of
+///   [`MAX_FRAME`](hera_proto::frame::MAX_FRAME) bytes that the plugin sent and the runtime did
+///   not take yet.
+/// - 256 frames can wait for the plugin.
+/// - The write of one frame has 10 seconds.
+///
+/// A connection that goes over a limit ends.
+///
+/// The limits for a peer that made no request yet:
+///
+/// - At most 64 connections exist at one time. The server drops one more when it arrives.
+/// - The first complete request must come within 10 seconds.
+/// - The payload of the first frame is at most 4096 bytes.
 ///
 /// A copy of a server shares the numbers and the table of connections.
 #[derive(Debug, Clone)]
@@ -316,9 +325,9 @@ impl SocketServer {
                         });
                     }
                     Err(_) => {
-                        // Dropping the stream closes it for the peer. The runtime hears nothing
-                        // of it. One log line for each time the limit is reached: a peer that
-                        // keeps connecting must not fill the log.
+                        // The drop of the stream closes it for the peer. The runtime hears
+                        // nothing of it. One log line for each time that the connections reach
+                        // the limit: a peer that connects again and again must not fill the log.
                         drop(stream);
                         if !full {
                             tracing::warn!(
@@ -357,11 +366,11 @@ impl SocketServer {
         };
 
         self.writers.close(id);
-        // Dropping the stream closes it for the peer.
+        // The drop of the stream closes it for the peer.
         drop(stream);
         tracing::info!(conn = id, %cause, "plugin disconnected");
         // This is the last thing the task does, so no input for the connection follows it. If
-        // the runtime is gone, nobody is left to tell.
+        // the runtime stopped, nobody is left to tell.
         let _ = self.inbound.send(Input::PluginDisconnected(id)).await;
     }
 
@@ -383,8 +392,8 @@ impl SocketServer {
         let mut gave_request = false;
         loop {
             // The task reads and writes in turn, never both at once. `select!` drops the future
-            // of the read before it runs a branch, so a branch can use the stream. Both futures
-            // can be dropped without loss of data.
+            // of the read before it runs a branch. So a branch can use the stream. A drop of
+            // each of the two futures loses no data.
             tokio::select! {
                 read = stream.read(&mut chunk) => {
                     // After a close, bytes of the peer give no request.
@@ -414,7 +423,7 @@ impl SocketServer {
                     }
                 }
                 frame = outbound.recv() => {
-                    // After a close, the frames that are left in the queue are dropped.
+                    // After a close, the task drops the frames that are left in the queue.
                     let frame = match frame {
                         Some(frame) if !outbound.is_closed() => frame,
                         _ => return Cause::Closed,
@@ -438,9 +447,9 @@ impl SocketServer {
 mod proofs {
     use super::*;
 
-    /// A frame has `digits` bytes of size and `payload` bytes of payload. If the complete frame
-    /// is accepted, no shorter part of it is refused: each number of bytes below its length.
-    /// And a complete frame is refused exactly when its payload is over the limit.
+    /// A frame has `digits` bytes of size and `payload` bytes of payload. If the rule accepts
+    /// the complete frame, it refuses no shorter part of it: each number of bytes below its
+    /// length. And the rule refuses a complete frame exactly when its payload is over the limit.
     #[kani::proof]
     fn no_part_of_an_accepted_first_frame_is_refused() {
         let (digits, payload, part): (usize, usize, usize) =
@@ -717,7 +726,7 @@ mod tests {
         bytes
     }
 
-    /// The task has ended, and the runtime gets nothing more.
+    /// The task ended, and the runtime gets nothing more.
     async fn assert_nothing_more(task: JoinHandle<()>, inbound: &mut mpsc::Receiver<Input>) {
         within(task).await.unwrap();
         assert_eq!(inbound.try_recv(), Err(mpsc::error::TryRecvError::Empty));
@@ -1113,7 +1122,7 @@ mod tests {
             give.send(Ok(theirs)).await.unwrap();
             clients.push(client);
         }
-        // No connection sends a request, so each one that was accepted ends at the time limit.
+        // No connection sends a request, so each one that the server took ends at the time limit.
         let mut connected = 0;
         let mut disconnected = 0;
         while let Ok(Some(one)) =
@@ -1129,7 +1138,7 @@ mod tests {
             (connected, disconnected),
             (MAX_CONNECTIONS, MAX_CONNECTIONS)
         );
-        // The last one was dropped at once: the runtime never heard of it.
+        // The server dropped the last one at once: the runtime never heard of it.
         let mut last = clients.pop().unwrap();
         assert_eq!(read_to_end(&mut last).await, b"");
 
@@ -1148,7 +1157,7 @@ mod tests {
         let (give, source) = mpsc::channel(2 * MAX_CONNECTIONS);
         tokio::spawn(server.accept_loop(accepts(source)));
 
-        // The limit is reached by plugins that said hello, so no time limit frees a place.
+        // Plugins that said hello fill the limit, so no time limit frees a place.
         let mut clients = Vec::new();
         for _ in 0..MAX_CONNECTIONS {
             let (mut client, theirs) = tokio::io::duplex(1024);
@@ -1164,7 +1173,7 @@ mod tests {
         assert_eq!(read_to_end(&mut refused).await, b"");
         assert_eq!(inbound.try_recv(), Err(mpsc::error::TryRecvError::Empty));
 
-        // One plugin goes, and the next connection is accepted.
+        // One plugin goes, and the server takes the next connection.
         clients.pop();
         assert!(matches!(
             input(&mut inbound).await,

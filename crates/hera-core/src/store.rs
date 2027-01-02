@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// Takes the lock, also when it is poisoned.
+/// Takes the lock, also after a panic poisoned it.
 ///
 /// Each caller does one map operation or one SQL statement under the lock, so no rule of the data
 /// spans two steps that a panic could separate. The data of a poisoned lock is safe to use.
@@ -109,9 +109,9 @@ impl PropertyStore for SqliteStore {
     async fn keys(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
         let conn = locked(&self.conn);
         // SQLite orders text by its bytes, as Rust orders `String`. In that order the keys with
-        // one prefix are next to each other, and the first of them is the first key that is not
-        // smaller than the prefix. The prefix check is done here, not in SQL, so that no
-        // character is a wildcard.
+        // one prefix are next to each other. The first of them is the first key that is not
+        // smaller than the prefix. This code does the prefix check, and SQL does not, so that
+        // no character is a wildcard.
         let mut statement =
             conn.prepare("SELECT key FROM properties WHERE key >= ?1 ORDER BY key")?;
         let mut rows = statement.query([prefix])?;
@@ -295,7 +295,7 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_keeps_data_when_opened_again() {
-        // A named database in memory: no file is made. SQLite keeps it while one connection is
+        // A named database in memory: SQLite makes no file. SQLite keeps it while one connection is
         // open, so `anchor` stays open to the end of the test.
         let name = "file:hera-store-reopen?mode=memory&cache=shared";
         let path = std::path::Path::new(name);

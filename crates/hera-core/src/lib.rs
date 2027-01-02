@@ -15,24 +15,31 @@
 //! The effects are behind the traits in [`traits`]. The binary gives the real implementations,
 //! and the tests give implementations in memory.
 //!
-//! # How the safety rules are checked
+//! # The checks of the safety rules
 //!
-//! Kani proves the rules that fit in a small function: the token rule of `hello`, the key
-//! namespace of a plugin, admin gating, the size rule of the first frame, the age rule for
-//! events and the rule for link events. A test runs `decide` in each state that a fixed list of
-//! inputs can reach, and checks ten rules after each step. It is a test, not a proof.
+//! Kani proves the rules that fit in a small function:
+//!
+//! - the token rule of `hello`
+//! - the key namespace of a plugin
+//! - the admin gate
+//! - the size rule of the first frame
+//! - the age rule for events
+//! - the rule for link events
+//!
+//! A test runs `decide` in each state that a fixed list of inputs can reach, and checks ten
+//! rules after each step. It is a test and no proof.
 //!
 //! Verus proves the steps on the map of connections, in the crate `hera_conn`: connect,
 //! disconnect, the claim of a plugin id in `hello`, and the removal of closed connections.
 //!
-//! The `hera-proto` crate has the page with the list of each rule and how it is checked
+//! The `hera-proto` crate has the page with the list of each rule and its check
 //! (`hera_proto::verification`), and a guide to the proof tools (`hera_proto::formal_methods`).
 #![deny(missing_docs)]
 // The futures of `matrix-sdk` are deep types. To prove that one is `Send`, which a task needs, the
 // compiler needs more than its default limit.
 #![recursion_limit = "256"]
 
-/// The actions that the router returns for the runtime to perform.
+/// The actions that the router returns for the runtime to run.
 pub mod action;
 /// The configuration of the bot, from environment variables.
 pub mod config;

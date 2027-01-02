@@ -1,3 +1,7 @@
 # Accepted text-check findings. One entry per line:
 #   rule | file pattern | word (optional) | reason
 # The rule is required and cannot be *. tools/text_check.py has the rules.
+
+# Fixed technical terms.
+word | * | harness | the Kani name for a proof function
+word | * | verif | what Kani and Verus do, and the name of the workflow and of the crate key

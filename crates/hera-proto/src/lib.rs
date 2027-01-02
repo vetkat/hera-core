@@ -8,7 +8,7 @@
 //!
 //! Two pages come from the documents of the repository:
 //!
-//! - [`verification`] lists what is proved in both crates and how to run the proofs.
+//! - [`verification`] lists the proofs of both crates and how to run them.
 //! - [`formal_methods`] explains how Kani and Verus work.
 //!
 //! The designs and plans are in `docs/designs/` and `docs/superpowers/` in the repository.
@@ -19,7 +19,7 @@ pub mod frame;
 /// The wire types `Request`, `Response` and `Event`.
 pub mod message;
 
-/// What is proved: the Kani proofs of the codec and of `hera-core`, the rules that only tests
+/// The proofs: the Kani proofs of the codec and of `hera-core`, the rules that only tests
 /// check, how to run the proofs, and the plan for Verus.
 ///
 /// The text is `docs/verification.md`.
