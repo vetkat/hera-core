@@ -65,9 +65,12 @@ effects.
   (wire protocol), `hera-conn` (the map of connections), `hera-core` (router, property store,
   plugin socket and the binary `hera`), `hera-rs` (the plugin SDK for Rust) and
   `hera-plugin-ping` (the reference plugin).
-- tools: [tools/README.md](./tools/README.md) - the bash scripts that check the version, the
-  changelog and the title of a pull request.
-- docs: design rules, the versioning rules and the verification guide. It holds no source code.
+- tools: [tools/README.md](./tools/README.md) - the checks of the version, the changelog, the
+  title of a pull request and the text. Also the test that runs the images against a
+  homeserver.
+- deploy: [deploy/README.md](./deploy/README.md) - example manifests for Kubernetes.
+- docs: design rules, the versioning rules, the verification guide and the runbook for the
+  first start. It holds no source code.
 
 ## Global Invariants
 

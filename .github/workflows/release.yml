@@ -17,9 +17,50 @@ jobs:
   checks:
     uses: ./.github/workflows/ci.yml
 
+  # The images come before the release: a release exists only when its images exist.
+  images:
+    name: build, test and push the images
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # The same two checks as in the job notes. They come first, so a wrong tag pushes no
+      # image.
+      - name: Fail unless the commit is on main
+        if: github.event_name == 'push'
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: Check the version
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: bash tools/check-version.sh $TAG
+      - name: Build the images
+        run: |
+          docker build --target hera -t hera:release .
+          docker build --target hera-plugin-ping -t hera-plugin-ping:release .
+      - name: Run the images against a homeserver
+        run: python3 -m tools.e2e hera:release hera-plugin-ping:release
+      - name: Push the images
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          registry="ghcr.io/${GITHUB_REPOSITORY}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for image in hera hera-plugin-ping; do
+            docker tag "$image:release" "$registry/$image:$version"
+            docker push "$registry/$image:$version"
+          done
+
   notes:
     name: verify the version and write the notes
-    needs: checks
+    needs: [checks, images]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

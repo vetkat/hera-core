@@ -1,0 +1,19 @@
+# Only plugins reach the plugin port. A peer with no token can hold all 64 connection places
+# of the core and so keep the plugins out. This policy does not limit egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hera-plugins-only
+spec:
+  podSelector:
+    matchLabels:
+      app: hera
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              hera.plugin: "true"
+      ports:
+        - protocol: TCP
+          port: 7878

@@ -1,0 +1,15 @@
+# An example for Kubernetes. Copy the directory into a repository of your own and change it.
+# README.md says what to change. The Secret `hera` is not part of this list: make it first.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: hera
+resources:
+  - namespace.yaml
+  - hera.yaml
+  - ping.yaml
+  - networkpolicy.yaml
+images:
+  - name: ghcr.io/vetkat/hera-core/hera
+    newTag: 0.1.0
+  - name: ghcr.io/vetkat/hera-core/hera-plugin-ping
+    newTag: 0.1.0

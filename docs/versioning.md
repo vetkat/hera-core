@@ -85,7 +85,14 @@ git tag v0.1.0 && git push origin v0.1.0
 1. It runs every job of `ci.yml`.
 2. It fails unless the tagged commit is on `main`.
 3. It checks the version against the tag.
-4. It makes a GitHub release. The notes are the section of `CHANGELOG.md` for the version.
+4. It builds the two images, and runs them against a throwaway homeserver
+   (`python3 -m tools.e2e`).
+5. It pushes the images to `ghcr.io/vetkat/hera-core/hera` and
+   `ghcr.io/vetkat/hera-core/hera-plugin-ping`, with the version as the tag.
+6. It makes a GitHub release. The notes are the section of `CHANGELOG.md` for the version.
 
-A manual run of the workflow is a dry run: it does the checks and prints the notes, and it makes
-no release.
+A manual run of the workflow is a dry run: it does the checks, builds and tests the images and
+prints the notes. It pushes no image and makes no release.
+
+A new package on `ghcr.io` is private. After the first release, set both packages to public,
+once: open the package on GitHub, then Package settings, then Change visibility.

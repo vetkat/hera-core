@@ -29,14 +29,15 @@ the `ping` plugin answers `!ping` with `pong` in a real Matrix room.
   rule and two rules of the transport. A test goes over every reachable state of the router.
 - [x] Verus proofs of the steps on the map of connections, in the crate `hera-conn`
   ([#45](https://github.com/vetkat/hera-core/issues/45))
-- [ ] T16: the deploy manifests and the E2EE first-run runbook ([#10](https://github.com/vetkat/hera-core/issues/10))
+- [x] T16: the images, the example manifests and the E2EE first-run runbook ([#10](https://github.com/vetkat/hera-core/issues/10))
 
 Open questions for this release:
 
 - [ ] `decide` takes `&mut RouterState`, but [SUPER/SPIRALS](docs/SUPER-SPIRALS.md) describes it
   as `decide(&RouterState, Input)`. Decide which one is right, and change the other.
-- [ ] T16 names a private registry and a cluster. Decide the registry and the deploy target
-  again, now that the project is on GitHub.
+- [x] T16 names a private registry and a cluster. Decide the registry and the deploy target
+  again, now that the project is on GitHub. The decision: the registry is `ghcr.io`, and the
+  deploy target stays out of this repository. `deploy/` holds an example.
 
 ## 1.0.0: a stable plugin protocol
 
