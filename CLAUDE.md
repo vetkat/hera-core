@@ -13,7 +13,7 @@ means "implement that task, following these conventions."
 
 Read and follow [`docs/SUPER-SPIRALS.md`](docs/SUPER-SPIRALS.md). The non-negotiables:
 
-- **The router `decide(&RouterState, Input) -> Vec<Action>` is PURE — no I/O.** It returns intent
+- **The router `decide(&mut RouterState, Input) -> Vec<Action>` is PURE — no I/O.** It returns intent
   (`Action`s); the runtime at the edge executes them.
 - **Effects live behind injected traits** (`MatrixTransport`, `PluginSocket`, `PropertyStore`), with
   real impls in production and in-memory fakes in tests. Logic never constructs its own collaborators.
