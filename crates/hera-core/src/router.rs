@@ -1025,7 +1025,7 @@ mod tests {
                 emoji: "👍".into()
             })
         );
-        assert_eq!(response(&a[1]), json!({"did": "react", "success": true}));
+        assert!(matches!(&a[..], [Action::Send { conn: 1, did, .. }] if did == "react"));
     }
 
     #[test]
