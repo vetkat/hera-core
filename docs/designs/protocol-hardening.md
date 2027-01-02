@@ -10,11 +10,13 @@
 
 Hera is a chat bot for Matrix. Its core is one process. Plugins are separate processes that
 connect to the core over TCP and speak the wire protocol: frames of the form
-`[size in decimal]{json}`. Three parts of the core handle a plugin. The codec (`hera-proto`)
+`[size in decimal]{json}`.
+
+Three parts of the core handle a plugin. The codec (`hera-proto`)
 finds and builds frames. The socket (`socket.rs`) reads and writes them. The router (`router.rs`)
 is a pure function, `decide`, that takes the router state and one input and returns actions.
 
-While the directory READMEs and the socket were written, four issues collected limits that the
+During the work on the directory READMEs and the socket, four issues collected limits that the
 code does not check. This design decides each point of the four issues: fix it, or accept it
 with a reason. The maintainer asked for this before the work on the next tasks goes on.
 
@@ -33,7 +35,7 @@ Issue #25 is about a release script. It changes no contract and needs no design.
 * **Authenticated**: a connection whose `hello` the router accepted.
 * **Plugin id**: the name that a plugin gives in `hello`. It is the first part of each property
   key of the plugin, so it separates the stored data of the plugins.
-* **The runtime**: the part of the core that will perform the actions of the router (T12, not
+* **The runtime**: the part of the core that will run the actions of the router (T12, not
   written yet).
 
 ## The Problem
@@ -42,9 +44,9 @@ Each issue lists its points. In short:
 
 1. The codec can build a frame that it refuses to read, and it never refuses a peer that sends
    only digits.
-2. The router lets two connections use one plugin id, answers a `hello` for a connection that it
-   does not know, does not use its list of rooms, and reads each message as a command when the
-   command prefix is empty.
+2. The router lets two connections use one plugin id. It answers a `hello` for a connection
+   that it does not know. It does not use its list of rooms. It reads each message as a command
+   when the command prefix is empty.
 3. The socket has no limit on the number of connections, on the wait for the first frame, or on
    the size of the first frame.
 4. The router keeps a connection in its state after it asked the socket to close it. Requests
@@ -76,14 +78,14 @@ Each issue lists its points. In short:
 * **Given**: the plugin `ping` is connected and authenticated.
 * **When**: another process connects and sends a correct `hello` with the id `ping`.
 * **Then**: the router asks the socket to close the new connection. The first connection stays
-  as it is. When the first connection has ended, a new `hello` with `ping` is accepted.
+  as it is. After the end of the first connection, the router accepts a new `hello` with `ping`.
 * **Covered by**: router case 1.
 
 ### CUJ 2: A peer without the token
 
 * **Given**: a peer that can reach the port and does not have the token.
-* **When**: it opens a connection and sends nothing; or sends the start of a frame of 1 MiB; or
-  opens connections without end.
+* **When**: it does one of three things. It opens a connection and sends nothing. It sends the
+  start of a frame of 1 MiB. Or it opens connections without end.
 * **Then**: the socket ends a connection that gives no complete first request in 10 seconds, or
   whose first frame has a payload of more than 4096 bytes. The socket refuses new connections
   while 64 are open.
@@ -99,7 +101,7 @@ Each issue lists its points. In short:
 
 ### CUJ 4: A message in a room that is not in the list
 
-* **Given**: the account of the bot is joined to the room `!other:hs`, which is not in
+* **Given**: the account of the bot is a member of the room `!other:hs`, which is not in
   `RouterState::rooms`.
 * **When**: a user sends `!ping` there, and a plugin asks the core to send a message there.
 * **Then**: no plugin gets the message or the command. The plugin gets a failure response.
@@ -119,47 +121,59 @@ The decisions have a letter for the part (C codec, R router, S socket) and a num
 `Result<Vec<u8>, FrameError>`. It returns `FrameError::Empty` for an empty text,
 `FrameError::Unexpected(byte)` when the text does not start with `{`, and `FrameError::Oversize`
 when the text is longer than `MAX_FRAME`. So `frame_bounds` reads each frame that `encode_frame`
-builds. `encode_response` and `encode_event` already return a `Result`. Their error type is
+builds.
+
+`encode_response` and `encode_event` already return a `Result`. Their error type is
 `serde_json::Error` today. It becomes a new enum, `EncodeError`, with the variants `Json` and
 `Frame`.
 
-**C2. A stream of digits is refused.** `frame_bounds` returns `FrameError::Oversize` when it has
-read more digits than `MAX_FRAME` has (7), also when no `{` has arrived. It returns at the
-eighth digit and does not read the rest. The limit is a constant
-that a test compares with the digits of `MAX_FRAME`. A size with zeros in front that is longer
-than 7 digits is refused too; `encode_frame` never writes one.
+**C2. The codec refuses a stream of digits.**
 
-**C3. The size 0 is refused.** `frame_bounds` returns a new error, `FrameError::Empty`, for a
-size of 0, written with 1 to 7 zeros (more zeros give `Oversize`, by C2). Before, it gave an empty payload, which breaks the rule
-that a payload starts with `{`. The size 1 stays valid for the codec: its payload is `{`, which
-is not JSON, and the reader of the socket ends the connection for it as for any other payload
-that is not a request.
+`frame_bounds` returns `FrameError::Oversize`
+when it read more digits than `MAX_FRAME` has (7), also when no `{` arrived yet. It returns at
+the eighth digit and does not read the rest. The limit is a constant that a test compares with
+the digits of `MAX_FRAME`. The codec also refuses a size with zeros in front that is longer
+than 7 digits. `encode_frame` never writes one.
+
+**C3. The codec refuses the size 0.**
+
+`frame_bounds` returns a new error, `FrameError::Empty`,
+for a size of 0, written with 1 to 7 zeros (more zeros give `Oversize`, by C2). Before, it gave
+an empty payload, which breaks the rule that a payload starts with `{`. The size 1 stays valid
+for the codec. Its payload is `{`, which is not JSON. The reader of the socket ends the
+connection for it as for any other payload that is not a request.
 
 **C4. The socket loses its own rule for digits.** With C2, the rule "more than 32 bytes and no
 `{`" of the socket can never apply. The same pull request removes `MAX_PREFIX`,
 `ReadError::NoFrame` and the reader test for it, and adds a reader test "8 digits give
 `Frame(Oversize)`". One rule in the codec replaces two layers.
 
-**C5. A response that is too large does not close the connection.** With C1, `Oversize` is a
+**C5. A response that is too large does not close the connection.**
+
+With C1, `Oversize` is a
 real result of `encode_response`. Today the router turns each encode error into
 `CloseConnection`. After this change, the router sends the failure response
-`response too large` in place of a response that is too large, and drops an event that is too
-large for that one subscriber. Another encode error still closes. A response carries the name
-of its request in `did`, and a plugin chooses that name, so the replacement could be too large
-again. So the replacement carries at most the first 64 characters of `did`. The cut is between
-characters, never at a byte index: a cut inside a character would be a panic in the pure
-function. If the replacement still cannot be encoded, the router closes the connection.
+`response too large` in place of a response that is too large. It drops an event that is too
+large for that one subscriber. Another encode error still closes.
 
-**C6. Proofs.** The Kani harnesses that exist keep their results. The checks of C1 move into a
+A response carries the name of its request in `did`, and a plugin chooses that name. So the
+replacement could be too large again, and it carries at most the first 64 characters of `did`.
+The cut falls between characters, never at a byte index: a cut inside a character would be a
+panic in the pure function. If the codec still cannot encode the replacement, the router closes
+the connection.
+
+**C6. Proofs.**
+
+The Kani harnesses that exist keep their results. The checks of C1 move into a
 private function on bytes, `check_payload(&[u8])`, which `encode_frame` calls. The new harnesses
-are written like the ones that exist: arrays of a fixed size, printable ASCII bytes from the
-helper `ascii()`, and no UTF-8 check on input of any content.
+have the form of the ones that exist. They use arrays of a fixed size and printable ASCII bytes
+from the helper `ascii()`. They do no UTF-8 check on input of any content.
 
 * For an array of 4 printable ASCII bytes and a length of 0 to 4: `check_payload` succeeds
   exactly when the length is not 0 and the first byte is `{` (unwind 8). The size rule of
   `check_payload` needs more than `MAX_FRAME` bytes, so a unit test checks it.
 * The round trip that exists, with the fixed text `{ab`, stays, and a second one with the text
-  `{` is new: `frame_bounds` finds exactly the text that `encode_frame` was given (unwind 8).
+  `{` is new: `frame_bounds` finds exactly the text that `encode_frame` got (unwind 8).
 * For 1 to 7 zeros, followed by `{`: `frame_bounds` gives `Empty` (unwind 12).
 * For 8 digits of any value, followed by any two bytes: `frame_bounds` gives `Oversize`
   (unwind 12).
@@ -167,45 +181,49 @@ helper `ascii()`, and no UTF-8 check on input of any content.
 `decode_frame` gets no harness. `docs/verification.md` records that a proof through it did not
 finish, because of the UTF-8 check on input of any content. It is a thin layer over
 `frame_bounds`, and its unit tests stay the check. No harness covers `message.rs`: it is
-`serde_json` on text, which is too large for the model checker. Both are accepted limits.
+`serde_json` on text, which is too large for the model checker. We accept both limits.
 
 `Response::with` accepts the keys `did`, `success` and `error`, so a caller can overwrite a
 field of the response. Accepted: only the core calls it.
 
 ### The router (#24 and #32)
 
-**R1. One connection for each plugin id; the first one stays.** When a correct `hello` names a
-plugin id that another connection has, the router returns `CloseConnection` for the new
-connection, and the first one stays as it is. The maintainer chose this on 2027-01-01, in place
-of "the new one wins" of the first version of this design: a second process with the same id
-must not push a running plugin out. The cost is in the Risks. The id is free again when its
-connection is gone from the state.
+**R1. One connection for each plugin id, and the first one stays.**
+
+When a correct `hello`
+names a plugin id that another connection has, the router returns `CloseConnection` for the
+new connection. The first one stays as it is. The maintainer chose this on 2027-01-01, in
+place of "the new one wins" of the first version of this design. The reason: a second process
+with the same id must not push a running plugin out. The cost is in the Risks. The id is free
+again when its connection left the state.
 
 **R2. The router forgets a connection when it asks for its close (#32).** `decide` has one place
 for this: after it has the list of actions, it removes each connection that a `CloseConnection`
 in the list names. So no path can forget it.
 
 **R3. A request for a connection that is not in the state gives no action.** This check comes
-first, before the token and before R1. Such a request comes from a connection that is being
-closed, or from a fault of the runtime. Before, a correct `hello` got a success response, and
-any other request got a `CloseConnection`. With R2 and R3, nothing of a connection is handled
-after the router asked for its close. `PluginDisconnected` for a connection that is already
-forgotten does nothing.
+first, before the token and before R1. Such a request comes from a connection that is about to
+close, or from a fault of the runtime. Before, a correct `hello` got a success response, and
+any other request got a `CloseConnection`.
 
-R2 and R3 do not cover a close that the socket starts: a connection whose queue is full is
-closed with no word to the router, and its requests that were read before still reach the
-router as requests of an authenticated plugin, until `PluginDisconnected`. This stays in the
-Known limits. The window is small: the task of the connection ends at once and reads no more,
-so only the requests that it had read already are handled.
+With R2 and R3, the router handles nothing of a connection after it asked for its close.
+`PluginDisconnected` for a connection that the router forgot already does nothing.
+
+R2 and R3 do not cover a close that the socket starts. The socket closes a connection whose
+queue is full with no word to the router. The requests that the socket read before still reach
+the router as requests of an authenticated plugin, until `PluginDisconnected`. This stays in
+the Known limits. The window is small: the task of the connection ends at once and reads no
+more. So the router handles only the requests that the task read already.
 
 **R4. `RouterState::rooms` is an allow-list.** A message, a reaction or a redaction in a room
 that is not in the list gives no action. Each request whose first parameter is a room
 (`message`, `message_formatted`, `reply`, `react`, `redact`, `members`) gets the failure
 response `room not allowed` for such a room, and no other action. One function does the check
 for all six, after the check of the parameters: a request with wrong parameters keeps its old
-error. `Connected` and `Disconnected` are not about a room and do not change. The inbound half
-is the boundary: the Matrix transport (T11) gives the router the events of every room that the
-account is joined to. The outbound half is a guard against a fault of a plugin, not against an
+error. `Connected` and `Disconnected` are not about a room and do not change.
+
+The inbound half is the boundary: the Matrix transport (T11) gives the router the events of
+every room that the account is a member of. The outbound half is a guard against a fault of a plugin, not against an
 attacker. An entry of the list is a room id (`!…`), because events carry ids.
 
 **R5. An empty command prefix turns commands off.** With an empty `command_prefix`, no message
@@ -220,44 +238,52 @@ goes on the list of T15.
 ### The socket (#31)
 
 **S1. At most 64 connections.** `MAX_CONNECTIONS` = 64. The accept loop holds a semaphore with
-64 permits, as a local value: one server has one accept loop. It takes a permit before it starts the task of a connection, and the task gives the
-permit back when it ends. So the count is of tasks, and no burst of connections can pass the
-limit. With no permit free, the accept loop drops a new connection at once. It logs at `warn`
-when the limit is reached, once until a connection is accepted again. The router hears nothing
+64 permits, as a local value: one server has one accept loop. It takes a permit before it
+starts the task of a connection, and the task gives the permit back when it ends. So the count
+is of tasks, and no burst of connections can pass the limit.
+
+With no permit free, the accept loop drops a new connection at once. It logs at `warn` when
+the connections reach the limit, once until it accepts a connection again. The router hears nothing
 of a dropped connection. A bot has a handful of plugins.
 
 **S2. The first request must come in 10 seconds.** `HELLO_TIMEOUT` = 10 seconds. The time starts
-when the socket has given `PluginConnected` to the channel of the runtime. A connection that
-waits for a full channel before that holds its place with no time limit; the channel is full
-only when the runtime does not keep up. It is one fixed point in time, and bytes that
-arrive do not move it. A connection that has not given one complete request by then ends, with
-the cause `NoFirstRequest`. After the first request there is no time limit: a plugin can be
-silent for days.
+when the socket gave `PluginConnected` to the channel of the runtime. A connection that waits
+for a full channel before that holds its place with no time limit. The channel is full only
+when the runtime does not keep up.
 
-**S3. The payload of the first frame is at most 4096 bytes.** `MAX_FIRST_FRAME` = 4096. While a
-connection has given no request, the reader ends it in two cases: a complete frame has a payload
-of more than 4096 bytes; or no frame is complete and the buffer holds more than 4096 + 7 bytes.
-The result does not depend on how the bytes are split into packets. A `hello` is a token, a
-plugin id and a version. The socket cannot know if the connection is authenticated, so the rule
-is about the first frame. The limit ends when the first request is read, not when the router
-accepts it. So a peer without the token can send a small request that is not `hello` and a
-large frame behind it, before the close of the router arrives. Accepted: the time is short, and
-S1 bounds the number.
+The limit is one fixed point in time, and bytes that arrive do not move it. A connection that
+gave no complete request by then ends, with the cause `NoFirstRequest`. After the first request
+there is no time limit: a plugin can be silent for days.
 
-**S4. The outbound queue stays bounded in frames.** Accepted. The frames come from the router,
-for plugins that are authenticated. A bound in bytes would need a counter that the sender and
-the writer share. With C1 the core builds no frame larger than `MAX_FRAME`, so the limit "the
-socket does not check the size of a frame that it writes" is settled. The deployment (T16) puts
+**S3. The payload of the first frame is at most 4096 bytes.**
+
+`MAX_FIRST_FRAME` = 4096. While a
+connection gave no request yet, the reader ends it in two cases. A complete frame has a payload
+of more than 4096 bytes. Or no frame is complete and the buffer holds more than 4096 + 7 bytes.
+The result does not depend on the split of the bytes into packets.
+
+A `hello` is a token, a plugin id and a version. The socket cannot know if the connection is
+authenticated, so the rule is about the first frame. The limit ends when the reader read the
+first request, and not when the router accepts it. So a peer without the token can send a
+small request that is not `hello` and a large frame behind it, before the close of the router
+arrives. We accept this: the time is short, and S1 limits the number.
+
+**S4. The outbound queue keeps its limit in frames.** We accept this. The frames come from the
+router, for plugins that are authenticated. A limit in bytes would need a counter that the
+sender and the writer share.
+
+With C1 the core builds no frame larger than `MAX_FRAME`. That settles the limit "the socket
+does not check the size of a frame that it writes". The deployment (T16) puts
 the port on a network that only plugins reach.
 
 ### The contract
 
 By `docs/versioning.md`, the wire protocol and the Rust API of `hera-proto` are contracts. The
-project is before 1.0.0, so these changes are allowed in a minor version. `CHANGELOG.md` names
+project is before 1.0.0, so a minor version can have these changes. `CHANGELOG.md` names
 each under Changed:
 
 * the wire protocol: C2, C3, C5 (the error `response too large`), R1, R3, R4 (the error
-  `room not allowed`, and the meaning of an empty list of rooms), R5, R6, S1, S2, S3;
+  `room not allowed`, and the meaning of an empty list of rooms), R5, R6, S1, S2, S3
 * the Rust API: the result of `encode_frame`, `EncodeError`, `FrameError::Empty`.
 
 ### The order of the work
@@ -265,21 +291,24 @@ each under Changed:
 Three pull requests against `dev`, in this order: the router (closes #24 and #32), the codec
 (closes #23), the socket (closes #31). The codec pull request changes `socket.rs` too (C4), so
 the socket pull request comes after it. T11 is on its own branch and also changes
-`CHANGELOG.md` and the README of `hera-core`; it merges `dev` after these three.
+`CHANGELOG.md` and the README of `hera-core`. It merges `dev` after these three.
 
 ### Consequences for later tasks
 
 The pull requests add these notes to the plan, under the heading of each task:
 
-* **T11**: the transport gives the events of every joined room; the router filters (R4).
+* **T11**: the transport gives the events of every joined room, and the router filters (R4).
 * **T12**: the list of rooms holds room ids. Refuse an entry that does not start with `!`. Log
   at `warn` at the start when the list is empty, or the command prefix is empty: the router
-  cannot log. The tests of T12 and T14 put their room in the list. Refuse a token so long that
-  a `hello` does not fit in 4096 bytes. Log each `hello` that ends in a close, with its plugin
-  id: the router refuses an id that is in use (R1) and cannot log. Note (4) "From
-  T10" about #32 is decided by R2 and R3. For `members` and the property responses,
-  `encode_response` now returns `EncodeError::Frame(Oversize)`; the runtime sends the failure
-  response `response too large` and does not close.
+  cannot log. The tests of T12 and T14 put their room in the list.
+
+  Refuse a token so long that a `hello` does not fit in 4096 bytes. Log each `hello` that ends
+  in a close, with its plugin id: the router refuses an id that is in use (R1) and cannot log.
+  R2 and R3 decide note (4) "From T10" about #32.
+
+  For `members` and the property responses, `encode_response` now returns
+  `EncodeError::Frame(Oversize)`. The runtime sends the failure response `response too large`
+  and does not close.
 * **T13**: the SDK sends `hello` at once after it connects (S2, S3). After a close that
   follows `hello` it waits before it connects again, longer each time: the plugin id can be in
   use (R1).
@@ -296,8 +325,8 @@ The pull requests add these notes to the plan, under the heading of each task:
 
 ### Alternative B: The new connection wins when a plugin id is in use
 
-* **Pros**: After a crash of its machine, a plugin can come back at once; the core closes the
-  dead connection.
+* **Pros**: After a crash of its machine, a plugin can come back at once, because the core
+  closes the dead connection.
 * **Cons**: Two live processes with one id push each other out without end, and each loses its
   subscriptions and commands each time. A rolling update runs two copies for a short time.
 * **Reason for Rejection**: The maintainer chose to refuse the second connection. This design
@@ -320,13 +349,14 @@ The pull requests add these notes to the plan, under the heading of each task:
 ## Risks & Mitigations
 
 * **R4 changes what a running setup does.** A bot whose list of rooms is empty stops reacting.
-  *Mitigation*: nothing runs yet; the runtime (T12) fills the list from the configuration. See
+  *Mitigation*: nothing runs yet, and the runtime (T12) fills the list from the configuration. See
   Open Questions.
 * **R1 can lock a plugin out.** The core holds a dead connection until it sees its end. That is
-  at once when the plugin process ends, and can be long when its machine or network fails: no
-  time limit ends a silent connection that is authenticated. *Mitigation*: since 2027-01-01 the
-  socket turns on TCP keepalive (30 seconds, then 3 probes 10 seconds apart), so the system
-  ends a connection to a dead machine after about one minute. Future Improvements has the
+  at once when the plugin process ends. It can be long when the machine or the network of the
+  plugin fails: no time limit ends a silent connection that is authenticated.
+
+  *Mitigation*: since 2027-01-01 the socket turns on TCP keepalive (30 seconds, then 3 probes
+  10 seconds apart). So the system ends a connection to a dead machine after about one minute. Future Improvements has the
   time limit of the protocol for the cases that keepalive does not see.
 * **C1 and C3 change the public API of `hera-proto`.** *Mitigation*: no plugin SDK exists yet
   (T13). `CHANGELOG.md` names the changes.
@@ -334,9 +364,9 @@ The pull requests add these notes to the plan, under the heading of each task:
   seconds (S2), but a peer that keeps opening connections can keep real plugins out.
   *Mitigation*: the deployment puts the port on a network that only plugins reach. Accepted.
 * **The Kani harnesses cannot be run on the development machine.** Kani is not installed there.
-  *Mitigation*: the job `kani` of the pull request runs them, and the pull request is not merged
-  while it fails. If a new harness does not finish there, it is made smaller or removed, and
-  `docs/verification.md` says so.
+  *Mitigation*: the job `kani` of the pull request runs them, and the pull request does not
+  merge while it fails. If a new harness does not finish there, the author makes it smaller or
+  removes it, and `docs/verification.md` says so.
 
 ## Additional Resources
 
