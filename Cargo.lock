@@ -1116,6 +1116,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hera-plugin-ping"
+version = "0.1.0"
+dependencies = [
+ "hera-proto",
+ "hera-rs",
+ "serde_json",
+ "thiserror 2.0.31",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "hera-proto"
 version = "0.1.0"
 dependencies = [

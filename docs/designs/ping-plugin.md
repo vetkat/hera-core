@@ -1,7 +1,7 @@
 # `hera-plugin-ping`: the reference plugin and the test of the full loop
 
 * **Author:** Vetkat, drafted by Claude
-* **Status:** In Review
+* **Status:** Accepted
 * **Date:** 2027-01-02
 
 --------------------------------------------------------------------------------
@@ -169,7 +169,9 @@ unit test gives it a map. `Config::from_env()` calls it with the environment.
 
 The plugin does not check the form of the token. The core has that rule, and the SDK reports
 a refusal. An empty `HERA_PLUGIN_TOKEN` is an error here, because it can never work. A value
-that is not Unicode text is an error too, for both variables.
+that is not Unicode text is an error too, for both variables. An empty `HERA_CORE_ADDR`
+counts as absent, as in the core. The crate has a type `Lookup` of its own for the three
+answers of the environment: a value, absent, and not text.
 
 The plugin gives `HERA_CORE_ADDR` to the SDK as text and does not parse it. So a host name
 with a port works, as in a container. A wrong address shows as a failed connection, with
@@ -185,15 +187,16 @@ The plugin id is `ping`, and the version text of the hello is the version of the
 1. Start the log output with `tracing-subscriber`. `RUST_LOG` sets the level, and the default
    is `info`.
 2. Read the configuration. On an error, log it and exit with code 2.
-3. Install the handlers for SIGINT and SIGTERM.
+3. Install the handlers for SIGINT and SIGTERM. On an error, log it and exit with code 1.
 4. Run the work and wait for a signal at the same time, with one `tokio::select!`, as the
    `main.rs` of the core does. A signal ends the program with code 0. The program then drops
    the client, which closes the connection.
 
 The work is a function of its own:
 
-1. Connect once with `hera_rs::connect`, with a time limit of 15 seconds. On an error or at
-   the end of the time limit, return the error. `main` logs it and exits with code 1. This is
+1. Connect once with `hera_rs::connect`, with a time limit of 15 seconds. On an error, return
+   it. At the end of the time limit, return `hera_rs::Error::Io` with the kind `TimedOut`.
+   The work function has the error type of the SDK. `main` logs it and exits with code 1. This is
    CUJ 3.
 2. Run `serve`.
 3. When `serve` returns an error for which `is_fatal()` is false, return it. `main` logs it
@@ -237,8 +240,12 @@ More cases in the same module:
 * A message `!pong` gives no send. The test then sends `!ping` and checks that `FakeMatrix`
   has exactly one send, so the check does not depend on the wait alone.
 * After the connection of the plugin ends, a new connection with a new `serve` answers again.
-  The test ends the first connection from the side of the core, with `Writers::close`. The
-  first `serve` then returns `Closed`. The core removes a connection with its commands when
+  The test keeps a copy of the `Writers` of the server. It ends the first connection from
+  the side of the core, with `Writers::close` for connection number 1. The first `serve`
+  then returns `Closed`. The test sleeps 1 millisecond in the same way before the second
+  hello, because the core frees the id `ping` only when its loop handled the end.
+
+  The core removes a connection with its commands when
   the connection ends, so the second connection registers `ping` again. This is the part of
   CUJ 2 that a test in memory can show.
 
