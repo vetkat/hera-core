@@ -11,6 +11,15 @@ An entry describes a change that a plugin author or an operator of the bot can s
 
 ### Added
 
+- `hera-rs`: the plugin SDK for Rust. A plugin connects with `connect`, and gets a `Plugin` with
+  one method for each request of the protocol and with `next_event` for the events.
+  - `PluginEvent` gives each event with named fields. `Other` holds an event that the SDK does
+    not know.
+  - `Error::is_busy` tells that the queue of the core is full. `Error::is_fatal` tells that the
+    plugin must connect again.
+  - A `Connector` connects again with a wait that grows from 1 second to 60 seconds.
+  - After a call that the plugin cancels, the client refuses each later request.
+  The [design](docs/designs/plugin-sdk.md) has the reasons.
 - The binary `hera`. It reads its configuration from the environment variables `HERA_*`, and
   joins the router, the plugin socket, the Matrix transport and the property store. The
   [README](README.md#run-the-bot) lists the variables.

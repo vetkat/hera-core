@@ -61,8 +61,9 @@ effects.
 
 ## Subdirectories & System Boundaries
 
-- crates: [crates/README.md](./crates/README.md) - the two crates of the workspace, `hera-proto`
-  (wire protocol) and `hera-core` (router, property store and plugin socket).
+- crates: [crates/README.md](./crates/README.md) - the four crates of the workspace: `hera-proto`
+  (wire protocol), `hera-conn` (the map of connections), `hera-core` (router, property store,
+  plugin socket and the binary `hera`) and `hera-rs` (the plugin SDK for Rust).
 - tools: [tools/README.md](./tools/README.md) - the bash scripts that check the version, the
   changelog and the title of a pull request.
 - docs: design rules, the versioning rules and the verification guide. It holds no source code.
@@ -91,4 +92,4 @@ effects.
 
 - Run: `cargo test --all --all-features`
 - Run: `cargo clippy --all-targets --all-features -- -D warnings`
-- Run: `cargo kani -p hera-proto -p hera-core`
+- Run: `cargo kani -p hera-proto -p hera-core -p hera-rs`

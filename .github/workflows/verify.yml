@@ -83,12 +83,13 @@ jobs:
           mv rust-toolchain.toml rust-toolchain.toml.bak || true
 
           set +e
-          cargo kani -p hera-proto -p hera-core 2>&1 | tee /tmp/kani.out
+          cargo kani -p hera-proto -p hera-core -p hera-rs 2>&1 | tee /tmp/kani.out
           rc=${PIPESTATUS[0]}
 
           # A proof that is removed by mistake must not pass in silence. Raise the number when
-          # you add a harness: 11 in hera-proto, 8 in hera-core (docs/verification.md).
-          expected=19
+          # you add a harness: 11 in hera-proto, 8 in hera-core, 1 in hera-rs
+          # (docs/verification.md).
+          expected=20
           verified="$(grep -c 'VERIFICATION:- SUCCESSFUL' /tmp/kani.out || true)"
           if [ "$rc" -eq 0 ] && [ "$verified" -lt "$expected" ]; then
             echo "error: $verified harnesses verified, expected at least $expected" | tee -a /tmp/kani.out

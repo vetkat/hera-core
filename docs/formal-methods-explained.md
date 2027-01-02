@@ -63,7 +63,7 @@ To run it:
 ```sh
 cargo install --locked kani-verifier   # needs a current Rust; Kani then uses its own toolchain
 cargo-kani setup                        # downloads CBMC + Kani's compiler (~1 GB)
-cargo kani -p hera-proto -p hera-core   # run all proofs
+cargo kani -p hera-proto -p hera-core -p hera-rs   # run all proofs
 cargo kani -p hera-proto --harness <name>
 ```
 

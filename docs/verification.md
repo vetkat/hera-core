@@ -79,6 +79,29 @@ The longest takes about 63 seconds, and the others take at most 3 seconds (Kani 
 What the namespace proofs do not show: a plugin names its own id in `hello`, and all plugins
 share one token. The namespaces of two ids are apart. Nothing holds a process to one id.
 
+### `hera-rs` wait before a new connection: Kani
+
+The plugin SDK waits before it connects again, so that a plugin does not connect to the core
+without a pause. `retry_delay` gives the wait for a count of failures.
+
+| Harness | File | Property |
+| --- | --- | --- |
+| `the_wait_is_bounded_and_never_gets_shorter` | `backoff.rs` | `retry_delay` does not panic. The wait is at most 60 seconds. After a failure it is at least 1 second. One failure more never gives a shorter wait. Every `u32`. |
+
+The harness takes about 1 second (Kani 0.69.0, 2027-01-02). Four wrong versions of the function
+each made it fail:
+
+- no limit on the doublings
+- no limit of 60 seconds
+- no wait after one failure
+- a shorter wait after a failure more
+
+Tests check the other rules of the SDK, and they are no proofs. The client refuses each request
+after a call that failed on the connection or that the plugin cancelled. Events that arrive
+before a response keep their order. `Connector::reconnect` closes the old connection before it
+opens a new one. The tests in `crates/hera-core/src/sdk_tests.rs` run the SDK against the real
+socket server and the real runtime loop.
+
 ### `hera-conn` connection steps: Verus
 
 The router changes its map of connections only through four functions of the crate `hera-conn`.
@@ -167,7 +190,7 @@ cargo install --locked kani-verifier
 cargo-kani setup            # downloads CBMC + Kani's toolchain (~1 GB, several minutes)
 
 # Run all proofs, as CI does:
-cargo kani -p hera-proto -p hera-core
+cargo kani -p hera-proto -p hera-core -p hera-rs
 # Or a single harness:
 cargo kani -p hera-proto --harness encode_then_bounds_roundtrips
 ```
