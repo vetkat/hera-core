@@ -61,7 +61,7 @@ time a task touches these parts, also when the issue text is short.
   list, and a new safety rule about the connections to its checks. It is a test and no proof. Say
   so when you describe it.
 - Put proofs in a module `proofs` behind `#[cfg(kani)]`, in the file of the function. Run
-  `cargo kani -p hera-proto -p hera-core` if you have Kani. If you do not, CI runs it. Raise the
+  `cargo kani -p hera-proto -p hera-core -p hera-rs` if you have Kani. If you do not, CI runs it. Raise the
   expected number of harnesses in `.github/workflows/verify.yml` when you add one.
 - Check each new proof and each new rule of the state walk once with a wrong version of the code.
   It must fail.

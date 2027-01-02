@@ -369,3 +369,6 @@ Known limits. The code does not check these:
 - The tests in `socket.rs` use in-memory streams and the paused clock of tokio. No test opens a
   real socket. The tests reach the accept loop through `accept_loop`, which takes any source of
   connections. `run` only joins a `TcpListener` to that loop, and no test calls `run`.
+- The tests in `sdk_tests.rs` run the plugin SDK `hera-rs` against `accept_loop` and the
+  runtime loop, with in-memory streams. They fail when the SDK and the core do not agree on a
+  request, a response or an event.

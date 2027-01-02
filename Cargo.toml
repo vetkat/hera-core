@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/hera-proto", "crates/hera-conn", "crates/hera-core"]
+members = ["crates/hera-proto", "crates/hera-conn", "crates/hera-core", "crates/hera-rs"]
 
 [workspace.package]
 # The only source of truth for the version. See docs/versioning.md.

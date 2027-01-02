@@ -1103,6 +1103,7 @@ dependencies = [
  "async-trait",
  "hera-conn",
  "hera-proto",
+ "hera-rs",
  "matrix-sdk",
  "rusqlite",
  "serde",
@@ -1121,6 +1122,18 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.31",
+]
+
+[[package]]
+name = "hera-rs"
+version = "0.1.0"
+dependencies = [
+ "hera-proto",
+ "serde_json",
+ "socket2",
+ "thiserror 2.0.31",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
