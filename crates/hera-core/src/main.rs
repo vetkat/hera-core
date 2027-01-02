@@ -51,11 +51,12 @@ async fn main() -> ExitCode {
 ///
 /// Returns `Ok` for SIGINT and SIGTERM, and an error in each other case.
 async fn serve(config: &Config) -> anyhow::Result<()> {
+    // The handlers come first: a stop signal while the client connects must not be lost.
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
     let store = Arc::new(SqliteStore::open(&config.property_db)?);
     let matrix = Arc::new(MatrixClient::connect(&config.matrix).await?);
     let listener = TcpListener::bind(config.listen_addr).await?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
 
     let (inputs, inbound) = mpsc::channel(INPUT_QUEUE);
     let server = SocketServer::new(inputs.clone());

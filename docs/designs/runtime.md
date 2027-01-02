@@ -46,7 +46,8 @@ allow-list. This design replaces the text of the plan for T12.
    a configuration that makes the bot silent: an empty list of rooms, or an empty command
    prefix.
 4. The secrets of the configuration must not reach a log.
-5. Each rule must have a test that uses no network, no disk and no clock.
+5. Each rule must have a test that uses no network, no disk and no real clock. The tests run
+   on the paused clock of `tokio`.
 
 ## Goals
 
@@ -89,8 +90,7 @@ For the maintainer. None blocks the build: each has a default that the build use
 
 ### CUJ 2: The homeserver does not answer
 
-* **Given** a transport for tests whose `send` waits until the test lets it go (a gate; no
-  clock). A plugin sent a message, so one `send` waits.
+* **Given** a transport for tests whose `send` waits until the test lets it go (a gate). A plugin sent a message, so one `send` waits.
 * **When** another plugin sends `property get`.
 * **Then** that plugin has its response while the `send` still waits.
 * **Covered by:** `a_send_that_waits_does_not_stop_the_loop`.
@@ -311,7 +311,9 @@ pairs it with its request by the room.
   prints it in quotes with control characters escaped. Otherwise the log shows `<invalid>`.
 * A dropped Matrix action, an error of the transport, an error of the store, at `warn`. These
   lines name the kind of action and the room. They never print an action, a value or the
-  state: those hold message text, property values and the token.
+  state: those hold message text, property values and the token. They show the first 200
+  characters of the error, in quotes with control characters escaped: an error of the
+  transport can repeat text of a plugin, such as an event id that is not valid.
 * The log level comes from the variable `RUST_LOG` of `tracing-subscriber`. The default is
   `info`.
 

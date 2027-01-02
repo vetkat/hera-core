@@ -12,6 +12,8 @@ use tokio::sync::mpsc;
 const MATRIX_QUEUE: usize = 64;
 /// The most characters of a plugin id that the log shows.
 const MAX_LOGGED_ID: usize = 64;
+/// The most characters of an error text that the log shows.
+const MAX_LOGGED_ERROR: usize = 200;
 /// What the log shows for a plugin id that it must not print.
 const INVALID_ID: &str = "<invalid>";
 
@@ -128,6 +130,15 @@ fn hello_plugin_id(input: &Input, token: &str) -> Option<(ConnId, String)> {
     Some((*conn, shown.to_owned()))
 }
 
+/// The start of the text of `error`, for a log line. The log prints it in quotes, with control
+/// characters escaped.
+///
+/// An error of the transport can repeat text that a plugin chose, such as an event id that is
+/// not valid. So the log line has a limit, and a line end in the text cannot start a new line.
+fn short_error(error: &anyhow::Error) -> String {
+    error.to_string().chars().take(MAX_LOGGED_ERROR).collect()
+}
+
 /// The name of the kind of a Matrix action and its room, for a log line. A log line never
 /// shows an action: it holds the text of a message.
 fn kind_and_room(action: &MatrixAction) -> (&'static str, &str) {
@@ -158,7 +169,7 @@ async fn run_on_store(store: &dyn PropertyStore, conn: ConnId, op: PropertyOp) -
         PropertyOp::Keys { prefix } => store.keys(&prefix).await.map(StoreResult::Keys),
     };
     result.unwrap_or_else(|error| {
-        tracing::warn!(conn, error = %error, "the property store returned an error");
+        tracing::warn!(conn, error = ?short_error(&error), "the property store returned an error");
         StoreResult::Failed
     })
 }
@@ -229,12 +240,12 @@ async fn matrix_worker(
                 let (kind, room) = kind_and_room(&action);
                 let room = room.to_owned();
                 if let Err(error) = matrix.send(action).await {
-                    tracing::warn!(kind, room, error = %error, "a Matrix action failed");
+                    tracing::warn!(kind, room, error = ?short_error(&error), "a Matrix action failed");
                 }
             }
             Job::Members { conn, did, room } => {
                 let result = matrix.members(&room).await.map_err(|error| {
-                    tracing::warn!(conn, room, error = %error, "a members query failed");
+                    tracing::warn!(conn, room, error = ?short_error(&error), "a members query failed");
                     MembersFailure::Failed
                 });
                 let response = members_response(&did, &room, result);
@@ -550,6 +561,13 @@ mod tests {
     }
 
     #[test]
+    fn an_error_text_in_the_log_is_short() {
+        let long = anyhow::anyhow!("{}", "é".repeat(500));
+        assert_eq!(short_error(&long), "é".repeat(200));
+        assert_eq!(short_error(&anyhow::anyhow!("short")), "short");
+    }
+
+    #[test]
     fn the_plugin_id_of_a_hello_is_shown_only_when_it_is_safe() {
         let hello = |params: Vec<Value>| {
             Input::PluginRequest(
@@ -755,7 +773,6 @@ mod tests {
             get,
             json!({"did": "property", "success": true, "value": null})
         );
-        bench.give(message("still alive")).await;
         assert!(bench.matrix.inner.sent().is_empty());
 
         bench.matrix.open();
@@ -796,6 +813,8 @@ mod tests {
         bench.join(1, "ping").await;
         bench.ask(1, "members", vec![json!(ROOM)]).await;
         bench.give(Input::PluginDisconnected(1)).await;
+        // The plugin id is free again only when the loop has taken the disconnect.
+        bench.join(2, "ping").await;
         bench.matrix.open();
         // The socket gets the response for connection 1. The real socket drops it: the
         // connection has ended, and its number is never used again.

@@ -40,7 +40,7 @@ The designs are in [docs/designs/runtime.md](../../../docs/designs/runtime.md),
 
 `lib.rs`
 
-- `pub mod action`, `pub mod input`, `pub mod matrix`, `pub mod router`, `pub mod socket`,
+- `pub mod action`, `pub mod config`, `pub mod input`, `pub mod matrix`, `pub mod router`, `pub mod runtime`, `pub mod socket`,
   `pub mod state`, `pub mod store`, `pub mod traits`. The crate root re-exports nothing.
 
 `router.rs`
