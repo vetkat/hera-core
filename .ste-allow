@@ -14,3 +14,4 @@ passive | * | authenticated | the state of a connection after a correct hello
 # Quotes.
 passive | docs/designs/proofs.md | Alternative A is done | the words of the maintainer
 ing-form | * | heading | the noun, a heading of a document
+passive | * | bounded | a bounded queue or channel is a fixed term

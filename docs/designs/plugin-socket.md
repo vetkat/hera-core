@@ -10,15 +10,17 @@
 
 Hera is a chat bot for Matrix. It has a core, which is one process, and plugins, which are
 separate processes in any language. A plugin connects to the core over TCP. The two exchange
-frames. A frame is a decimal size and then a JSON object of that many bytes. The JSON object is
-the payload. The largest payload is `MAX_FRAME`, 1 MiB, a constant of the crate `hera-proto`. Line
-ends (the bytes `\n` and `\r`) can stand in front of a frame; the decoder skips them. The first
-request of a plugin is `hello`, with a secret token and the name of the plugin.
+frames.
+
+A frame is a decimal size and then a JSON object of that many bytes. The JSON object is the
+payload. The largest payload is `MAX_FRAME`, 1 MiB, a constant of the crate `hera-proto`. Line
+ends (the bytes `\n` and `\r`) can stand in front of a frame, and the decoder skips them. The
+first request of a plugin is `hello`, with a secret token and the name of the plugin.
 
 The part of the core that decides what to do with a request is the router. The router is pure: it
 does no input or output. Its function `decide` takes one `Input` value and returns a list of
-`Action` values. The router checks the token of a `hello`. A second part, the runtime (T12), will perform
-the actions.
+`Action` values. The router checks the token of a `hello`. A second part, the runtime (T12),
+will run the actions.
 
 Nothing reads or writes a socket yet. This design adds the part that does: the socket. It accepts
 connections, gives each a number (`ConnId`), turns the bytes that arrive into `Input` values for
@@ -34,7 +36,9 @@ the socket to the router is T12 and is not part of this design.
 The plan gives the shape of the socket in a few lines and leaves these points open. The first
 three decide how the bot behaves when a plugin is slow, faulty or hostile.
 
-1. **A stream is not a list of frames.** TCP delivers bytes in pieces of any size. A piece is what
+1. **A stream is not a list of frames.**
+
+   TCP delivers bytes in pieces of any size. A piece is what
    one read returns. It can hold half a frame or five frames. The decoder `decode_frame` in
    [frame.rs](../../crates/hera-proto/src/frame.rs) answers "not complete yet" for the first part
    of a frame, and the caller must keep the bytes. The decoder answers "not complete yet" for ever
@@ -52,21 +56,21 @@ three decide how the bot behaves when a plugin is slow, faulty or hostile.
 
 ## Goals
 
-* The runtime gets, for each connection: one `PluginConnected`, then each request in the order in
-  which the plugin sent it, then one `PluginDisconnected`. Nothing for that connection comes after
+* The runtime gets, for each connection: one `PluginConnected`, then each request in the order
+  of the plugin, then one `PluginDisconnected`. Nothing for that connection comes after
   `PluginDisconnected`.
-* Frames for one connection are written in the order in which the runtime gave them.
-* The runtime never waits for a plugin. Giving a frame to the socket and closing a connection
-  return at once.
-* The memory that one connection can hold is bounded, whatever the peer sends or does not read,
-  if the runtime gives no frame that is larger than the protocol allows.
+* The socket writes the frames for one connection in the order in which the runtime gave them.
+* The runtime never waits for a plugin. The call that gives a frame to the socket returns at
+  once, and so does the call that closes a connection.
+* The memory that one connection can hold is bounded, for all that the peer sends or does not
+  read. The condition: the runtime gives no frame that is larger than the protocol allows.
 * The socket ends the connection of a peer that breaks the protocol. The core does not panic on
   any input.
-* All behavior of one connection is tested on in-memory streams.
+* Tests on in-memory streams cover all behavior of one connection.
 
 ## Non-Goals
 
-* **The runtime.** Calling `decide` and performing the actions is T12.
+* **The runtime.** T12 calls `decide` and runs the actions.
 * **A fake socket for the tests of the runtime.** T12 is its first user and adds it.
 * **A limit on the number of connections, and a time limit and a size limit for the first
   frame.** See Risks.
@@ -80,7 +84,9 @@ three decide how the bot behaves when a plugin is slow, faulty or hostile.
 
 ## Open Questions
 
-* **The test on a real listener.** Resolved on 2027-01-01: the maintainer asked to remove the
+* **The test on a real listener.**
+
+  Resolved on 2027-01-01: the maintainer asked to remove the
   exception. The first version of this design kept one test on `127.0.0.1:0`, because issue #3
   asks for it and nothing else ran `run`. Now the loop of `run` is in a private function,
   `accept_loop`, that takes any source of connections. Two tests drive it with in-memory streams
@@ -120,7 +126,7 @@ three decide how the bot behaves when a plugin is slow, faulty or hostile.
 * **Given**: the server runs.
 * **When**: one peer sends `GET / HTTP/1.1`. A second peer sends digits for ever. A third sends a
   frame whose payload is JSON but not a request.
-* **Then**: the socket ends each of the three connections; the second one after 33 digits. For
+* **Then**: the socket ends each of the three connections, the second one after 33 digits. For
   each, the runtime gets `PluginConnected` and `PluginDisconnected`, and nothing
   between.
 * **Covered by**: reader cases 5 to 7, connection case 5.
@@ -132,11 +138,12 @@ three decide how the bot behaves when a plugin is slow, faulty or hostile.
 * **Then**: `send` still returns at once, so the bot keeps working for all other plugins. The
   connection ends in one of two ways. If the write of one frame takes more than 10 seconds, the
   socket ends the connection. If the runtime gives a frame while 256 wait in the queue, the socket
-  drops that frame and closes the connection. The connection then ends at once, or later in two
-  cases: a write in progress can take up to 10 seconds, and the task can wait for the runtime to
-  take requests that it already read (see Limits of one connection).
-* **Covered by**: connection cases 6 and 9, and the cases of `Writers`. That other plugins are
-  not held up follows from `send` not waiting, and has no test of its own.
+  drops that frame and closes the connection.
+
+  The connection then ends at once, or later in two cases. A write in progress can take up to 10 seconds. And the task can wait for the runtime
+  to take requests that it already read (see Limits of one connection).
+* **Covered by**: connection cases 6 and 9, and the cases of `Writers`. No test of its own
+  shows that other plugins do not wait. It follows from the fact that `send` does not wait.
 
 ### Tests outside the CUJs
 
@@ -170,7 +177,7 @@ pub trait PluginSocket: Send + Sync {
 Both methods return at once and return no error:
 
 * `send` puts the frame in the queue of the connection. If the connection does not exist, nothing
-  happens: the connection has ended or is closing, and its `PluginDisconnected` has come or will
+  happens: the connection ended or is about to end, and its `PluginDisconnected` came or will
   come. If the queue is full, `send` drops the frame, logs that, and closes the connection, as
   `close` does.
 * `close` removes the connection from the table of connections (see Writers). The connection
@@ -209,22 +216,23 @@ impl FrameReader {
 buffer holds no complete frame. The caller calls it until it gives `None` or an error.
 
 * `next_request` runs `frame_bounds` on the buffer. That is the function of `hera-proto` that
-  finds where the payload of a frame starts and stops; `decode_frame` is a wrapper around it that
-  copies the payload into text. `next_request` reads the request from the bytes of the payload
-  with `serde_json::from_slice`, without that copy, and removes the bytes of the frame from the
-  front.
+  finds the start and the end of the payload of a frame. `decode_frame` is a wrapper around it
+  that copies the payload into text. `next_request` reads the request from the bytes of the
+  payload with `serde_json::from_slice`, without that copy. Then it removes the bytes of the
+  frame from the front.
 * A payload that `serde_json` cannot read as a `Request` gives `Json`. That includes a payload
   that is not UTF-8. `next_request` gives the requests that stand before it in the buffer first.
 * When the decoder answers "not complete yet", `next_request` removes the line ends at the front.
   The decoder skips line ends before a frame, so this changes no result. A plugin can then send a
   line end from time to time, to keep its connection alive, and does not fill the buffer.
 * *Changed on 2027-01-01 by the [protocol hardening](protocol-hardening.md): the codec now
-  refuses a size of more than 7 digits, so the rule of this bullet, `MAX_PREFIX` and `NoFrame`
-  are gone, and the reader holds at most 7 + `MAX_FRAME` bytes and one read.*
+  refuses a size of more than 7 digits. So the rule of this bullet, `MAX_PREFIX` and `NoFrame`
+  no longer exist, and the reader holds at most 7 + `MAX_FRAME` bytes and one read.*
+
   Then, if the buffer holds more than `MAX_PREFIX` = 32 bytes and none of the first 33 is `{`, it
-  gives `NoFrame`. The size of a frame has at most 7 digits; the 32 leaves room for zeros in
+  gives `NoFrame`. The size of a frame has at most 7 digits, and the 32 leaves room for zeros in
   front. This ends the digits-only stream of issue #23 after 33 bytes. Once the `{` is there, the
-  decoder knows the size and refuses one over `MAX_FRAME`, so the buffer never holds more than
+  decoder knows the size and refuses one over `MAX_FRAME`. So the buffer never holds more than
   32 + `MAX_FRAME` bytes and one read.
 * After an error the caller does not use the reader again.
 
@@ -245,7 +253,7 @@ The steps:
 2. Make the queue for outbound frames: a bounded channel of `OUTBOUND_QUEUE` = 256 frames. Put
    the sending end in the table of `Writers`, under the number.
 3. Send `PluginConnected(id)` to the runtime.
-4. Loop, with `tokio::select!`, waiting for one of two things:
+4. Loop, with `tokio::select!`, and wait for one of two things:
    * **Bytes arrive.** Give them to the reader and send a `PluginRequest` for each request. The
      end of the stream, an I/O error of the read, or a protocol error (a `ReadError`) ends the
      loop.
@@ -255,10 +263,10 @@ The steps:
    The task reads and writes on the one stream in turn, never both at once, so it does not split
    the stream.
 
-   Each time one of the two happens, the task first checks whether the sending end of the queue
-   is gone (`rx.is_closed()`). If it is, the core closed the connection: the task drops the bytes
-   or the frame, and the loop ends. So a connection ends at once after a close, with two
-   exceptions. A write in progress can take up to `WRITE_TIMEOUT`. And the task can be waiting
+   Each time one of the two happens, the task first checks if the sender of the queue still
+   exists (`rx.is_closed()`). If it does not, the core closed the connection: the task drops
+   the bytes or the frame, and the loop ends. So a connection ends at once after a close, with
+   two exceptions. A write in progress can take up to `WRITE_TIMEOUT`. And the task can wait
    for the runtime to take requests that it already read.
 
    The `select!` is not `biased`: when bytes and a frame are both ready, either can come first.
@@ -274,19 +282,26 @@ more bytes, so the plugin waits too. This is the intended behavior: a plugin can
 than the runtime works. While the task waits there, it writes no frames. The runtime never waits
 for the socket, so the two cannot block each other.
 
-If the runtime is gone (the inbound channel is closed), a send to it fails. In step 3 the task
-then goes to step 5 and returns. In step 4 the loop ends. In step 6 the failure is ignored. A
-connection that is silent does not notice that the runtime is gone; a clean shutdown is not a
-goal.
+If the runtime stopped (it closed the inbound channel), a send to it fails. In step 3 the task
+then goes to step 5 and returns. In step 4 the loop ends. In step 6 the task ignores the
+failure. A connection that is silent does not notice that the runtime stopped. A clean
+shutdown is not a goal.
 
-The task logs with `tracing`, which is a dependency that nothing used until now: a connect and a
-disconnect at level `info`, a full queue and an error of `accept` at level `warn`. The line of a
-disconnect has its cause. The causes are: the end of the stream, a read error (with its
-`io::ErrorKind`), a protocol error (with the `ReadError`), closed by the core, a write error (with
-its `io::ErrorKind`), the time limit of a write, and the runtime is gone. `Cause` implements
-`Display`, and the log line uses that. "Closed by the core" covers `close` and a full
-queue; the log line of `send` tells the two apart. The task never logs bytes of a frame: the
-first frame of a plugin holds the token.
+The task logs with `tracing`, which is a dependency that nothing used until now. A connect and
+a disconnect are at level `info`. A full queue and an error of `accept` are at level `warn`.
+The line of a disconnect has its cause. The causes are:
+
+* the end of the stream
+* a read error (with its `io::ErrorKind`)
+* a protocol error (with the `ReadError`)
+* closed by the core
+* a write error (with its `io::ErrorKind`)
+* the time limit of a write
+* the runtime stopped
+
+`Cause` implements `Display`, and the log line uses that. "Closed by the core" covers `close`
+and a full queue, and the log line of `send` tells the two apart. The task never logs bytes of
+a frame: the first frame of a plugin holds the token.
 
 ### Writers
 
@@ -297,13 +312,15 @@ type Table = HashMap<ConnId, mpsc::Sender<Vec<u8>>>;
 ```
 
 `Writers` implements `PluginSocket`. `send` uses `try_send`, which does not wait. `close` removes
-the entry; dropping the sending end is the signal for the task. The lock is a `std::sync::Mutex`
-that is held for one map operation and never across an `.await`. A poisoned lock is recovered, as
-in the property store. The helper `locked` of `store.rs` does this: it takes the data of a lock
-whose holder panicked and returns no error. This design makes `locked` `pub(crate)`.
+the entry, and the drop of the sender is the signal for the task. The lock is a
+`std::sync::Mutex`. A caller holds it for one map operation and never across an `.await`.
 
-A private method `register(id)` makes the queue, puts the sending end in the table and gives the
-receiving end to the task.
+The code recovers a poisoned lock, as in the property store. The helper `locked` of `store.rs`
+does this: it takes the data of a lock whose holder panicked and returns no error. This design
+makes `locked` `pub(crate)`.
+
+A private method `register(id)` makes the queue, puts the sender in the table and gives the
+receiver to the task.
 
 ### The server and the accept loop
 
@@ -319,11 +336,12 @@ impl SocketServer {
 }
 ```
 
-`run` accepts connections for ever and starts one task with `serve` for each; the server is
-`Clone` so each task has its own copy. When `accept` gives an error, `run`
-logs it, waits 100 ms and goes on. Such an error is about one connection, or about a lack of file
-descriptors; the wait keeps the loop from using a full processor core in the second case. No
-error ends the server, so `run` never returns and has no result type. The plan has
+`run` accepts connections for ever and starts one task with `serve` for each. The server is
+`Clone` so each task has its own copy. When `accept` gives an error, `run` logs it, waits
+100 ms and goes on. Such an error is about one connection, or about a lack of file
+descriptors. In the second case the wait stops the loop from the use of a full processor core.
+
+No error ends the server, so `run` never returns and has no result type. The plan has
 `anyhow::Result<()>` there.
 
 ### Limits of one connection
@@ -335,8 +353,8 @@ error ends the server, so `run` never returns and has no result type. The plan h
 | Time to write one frame | 10 seconds. A plugin must take a frame of 1 MiB at about 103 KiB per second or faster. |
 | Time from a close to the end | 10 seconds if a write is in progress, plus the time the runtime needs to take requests that were already read |
 
-One more cost is outside these limits: a request of 1 MiB is parsed into JSON values, which can
-take several times that size, and waits in the inbound channel.
+One more cost is outside these limits. The reader parses a request of 1 MiB into JSON values,
+which can take several times that size. Those values wait in the inbound channel.
 
 ## Alternatives Considered
 
@@ -354,10 +372,10 @@ sender.
 
 ### Alternative B: `send` waits when the queue is full
 
-* **Pros**: No frame is dropped and no connection is closed.
+* **Pros**: The socket drops no frame and closes no connection.
 * **Cons**: This is problem 2: one plugin stops the loop.
 * **Reason for Rejection**: The runtime must never wait for a plugin. Two other ways out were
-  also refused. A queue without a bound moves the problem to memory. Dropping a frame and keeping
+  also refused. A queue without a bound moves the problem to memory. To drop a frame and keep
   the connection gives the plugin a stream with a hole, which it cannot detect.
 
 ### Alternative C: Two tasks for each connection, one to read and one to write
@@ -398,7 +416,7 @@ and stops in a buffer. `FramedRead` then gives a stream of frames.
 
 * **Pros**: A known tool, with the buffer handling done.
 * **Cons**: A new dependency for about 30 lines of reader.
-* **Reason for Rejection**: The reader here is small and is tested without I/O. If T13 wants one
+* **Reason for Rejection**: The reader here is small, and its tests need no I/O. If T13 wants one
   reader for the core and the SDK, T13 can decide again.
 
 ### Alternative G: No time limit for a write
@@ -415,59 +433,74 @@ and stops in a buffer. `FramedRead` then gives a stream of frames.
 * **Cons**: A plugin that reads slowly keeps a closed connection open, so the writes after a
   close need a second time limit, with its own state and tests.
 * **Reason for Rejection**: Nothing needs it. The router returns no frame for a connection
-  together with its `CloseConnection`, except when a frame cannot be encoded, and after a full
-  queue the plugin is behind in any case. A
-  later task can add it inside `socket.rs`; the trait does not change.
+  together with its `CloseConnection`, except when the codec cannot encode a frame. After a
+  full queue the plugin is behind in any case. A later task can add it inside `socket.rs`, and
+  the trait does not change.
 
 ## Risks & Mitigations
 
 * **Who can connect.** Anyone who can reach the port can open connections. Nothing limits their
   number, and a connection that sends nothing stays open. Each connection costs a task, a file
   descriptor, and memory up to the limits in "Limits of one connection". A peer without the token can make the core hold
-  and parse a frame of 1 MiB. *Mitigation*: the deployment puts the port on a network that only
-  plugins reach. The plan has that rule under Task 16, the task for deployment; T10 adds the
-  reason there. [Issue #31](https://github.com/vetkat/hera-core/issues/31) holds a
+  and parse a frame of 1 MiB.
+
+  *Mitigation*: the deployment puts the port on a network that only
+  plugins reach. The plan has that rule under Task 16, the task for deployment, and T10 adds
+  the reason there. [Issue #31](https://github.com/vetkat/hera-core/issues/31) holds a
   limit on the number of connections, and a time limit and a size limit for the first frame.
   *Built on 2027-01-01: 64 connections, 10 seconds and 4096 bytes. See the
   [protocol hardening](protocol-hardening.md).*
-* **Requests after a close.** *Decided on 2027-01-01 by the
+* **Requests after a close.**
+
+  *Decided on 2027-01-01 by the
   [protocol hardening](protocol-hardening.md): the router forgets a connection when it asks for
   its close, and handles nothing of it after that. The text below is the state before.*
-  `close` does not stop requests that the task already read. The
-  router keeps a connection in its state after it asked for a close, until `PluginDisconnected`.
-  That can take 10 seconds or more. In that time the router still handles requests of the
-  connection that were already read, and still sends events and commands to it, which the socket
-  drops. For example, a peer sends a wrong `hello` and a correct one, and both arrive in one
-  read. The core closes the connection, and the router still handles the second `hello` and marks
-  the connection authenticated. The peer gets no frame, because its connection is gone from the
-  table. A plugin that has the token can still post a message while the core closes its
-  connection. A user who calls a command of that plugin in that time gets no answer. The peer needs the token in each case that
-  has an effect. *Mitigation*: the rule "closed means ignored" belongs in the router or the
+
+  `close` does not stop requests that the task already read. The router keeps a connection in
+  its state after it asked for a close, until `PluginDisconnected`. That can take 10 seconds or
+  more. In that time the router still handles requests of the connection that the task already
+  read. It still sends events and commands to it, which the socket drops.
+
+  For example, a peer sends a wrong `hello` and a correct one, and both arrive in one read. The
+  core closes the connection, and the router still handles the second `hello` and marks the
+  connection authenticated. The peer gets no frame, because its connection left the table.
+
+  A plugin that has the token can still post a message while the core closes its connection. A
+  user who calls a command of that plugin in that time gets no answer. The peer needs the token
+  in each case that has an effect.
+
+  *Mitigation*: the rule "closed means ignored" belongs in the router or the
   runtime. [Issue #32](https://github.com/vetkat/hera-core/issues/32) decides which, and T10
   adds a note under Task 12.
 * **One task for each connection.** Two costs, both accepted. The task does not write while it
-  waits for the runtime to take a request. And the task does not read during a write: a plugin
-  that sends much and reads nothing while the core writes to it makes both wait, and loses its
+  waits for the runtime to take a request. And the task does not read during a write. A plugin
+  that sends much and reads nothing while the core writes to it makes both wait. It loses its
   connection at the time limit.
 * **A healthy plugin can lose its connection in a burst.** The runtime can handle many inputs
-  before the connection task gets a turn, for example after a restart, when Matrix delivers the
-  messages that were missed. Each message can give two frames for one plugin. When 256 frames
-  wait, the plugin loses its connection though it reads at once. This follows from how tokio
-  schedules tasks; it was not measured. *Mitigation*: the queue holds 256 frames, and T12 gets a
+  before the connection task gets a turn. An example is a restart, after which Matrix delivers
+  the messages that the bot missed.
+
+  Each message can give two frames for one plugin. When 256
+  frames wait, the plugin loses its connection though it reads at once. This follows from the
+  way that tokio schedules tasks. Nobody measured it.
+
+  *Mitigation*: the queue holds 256 frames, and T12 gets a
   test to write: a burst of 500 messages to a plugin that reads, and no disconnect. If that test
   fails, T12 gives other tasks a turn after each input (`tokio::task::yield_now`) or raises the
   constant. T10 adds that under Task 12.
 * **Memory of the outbound queue.** The bound is in frames, not bytes: 256 small events are a few
-  KiB, 256 frames of the largest size are 256 MiB. *Mitigation*: accepted. Events are small; only
-  a response can be large, and a plugin gets one response for each request. T12 must give the
-  socket no frame larger than `MAX_FRAME` plus its size digits; T10 adds that rule to the plan
-  under Task 12. Issue #31 holds the bound in bytes.
-* **No test on a real listener.** See Open Questions. All behavior of a connection and of the
-  accept loop is tested in memory, with the branch "log, wait, go on". The one line that joins a
+  KiB, 256 frames of the largest size are 256 MiB.
+
+  *Mitigation*: accepted. Events are small. Only a response can be large, and a plugin gets
+  one response for each request. T12 must give the socket no frame larger than `MAX_FRAME`
+  plus its size digits. T10 adds that rule to the plan under Task 12. Issue #31 holds the
+  limit in bytes.
+* **No test on a real listener.** See Open Questions. Tests in memory cover all behavior of a
+  connection and of the accept loop, with the branch "log, wait, go on". The one line that joins a
   `TcpListener` to the loop has no test until T14, whose test of the full loop uses a real
   socket.
 * **Frames before a close are lost.** `close` drops the queue, and TCP can reset a connection
-  that is closed with unread bytes. So a plugin cannot count on a frame that the core gave just
+  that closes with unread bytes. So a plugin cannot count on a frame that the core gave just
   before a close. *Mitigation*: accepted, see Alternative H.
 * **Virtual time in tests.** The connection cases use the paused clock of tokio
   (`start_paused`), which needs the feature `test-util` as a development dependency. No test of
