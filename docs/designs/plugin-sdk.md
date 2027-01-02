@@ -142,7 +142,7 @@ connection stays usable.
 
 The plugin wraps `members` in a time limit of 5 seconds. The limit ends the call. The next call
 that sends a request returns the error `Unusable`. `is_fatal()` on it is true. The plugin
-drops the client and connects again.
+gives the client to `Connector::reconnect`, which drops it and connects again.
 
 ## Technical Plan (Architecture)
 
@@ -206,6 +206,7 @@ pub async fn connect(addr: &str, hello: &Hello) -> Result<Plugin<TcpStream>, Err
 impl Connector {
     pub fn new(addr: &str, hello: Hello) -> Self;
     pub async fn connect(&mut self) -> Plugin<TcpStream>;
+    pub async fn reconnect(&mut self, old: Plugin<TcpStream>) -> Plugin<TcpStream>;
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Plugin<S> {
@@ -300,8 +301,9 @@ When the stream ends, the error is `Error::Closed`, also when it ends inside a f
 3. Take the next frame from the `Inbox`. Read from the stream only when the `Inbox` has no
    complete frame: an event can be there already, from the read that brought a response. An
    event is the result. A response
-   here has no request: mark the client as not usable and return `Error::Protocol`. A read
-   error or the end of the stream marks the client as not usable too.
+   here has no request: mark the client as not usable and return `Error::Protocol`. Bytes
+   that are no frame, a read error and the end of the stream mark the client as not usable
+   too.
 
 `next_event` can be cancelled at any point with no loss. Its only point of waiting is one read
 from the stream, and bytes that were read are in the `Inbox` before the next wait. A plugin
@@ -351,11 +353,11 @@ the `Hello`, because it sends it again.
   * the core has 64 connections
 * Anything else: `Error::Protocol` or `Error::Io`.
 
-"The connection ends" has three forms. The stream can end, a read can fail with
-`ConnectionReset`, or a write can fail with `BrokenPipe`. At its limit of 64 connections the
+"The connection ends" has three forms. The stream can end, or a read or a write can fail
+with `ConnectionReset`, `ConnectionAborted` or `BrokenPipe`. At its limit of 64 connections the
 core drops a new connection and does not read the hello. The plugin then sees the end of the
 stream or a reset, which depends on the timing. All three forms give `Error::Refused`. A stream in memory shows only the first form,
-so a unit test gives `handshake` a stream whose read and write fail with those two errors.
+so a unit test gives `handshake` a stream whose read or write fails with those errors.
 
 The library checks neither the plugin id nor the size of the hello. Both rules are in the
 core, and a copy in the library could drift from them.
@@ -366,8 +368,8 @@ A private function `open(addr)` opens a TCP connection and turns on TCP keepaliv
 connection of the library comes from it.
 
 `connect(addr, hello)` calls `open` and then `handshake`. It tries once and has no time
-limit. A plugin calls it at its start: a wrong token or a wrong address then gives an error
-at once.
+limit of its own. A plugin calls it at its start: a wrong token gives an error at once, and
+an address that does not answer gives one after the time limit of the system.
 
 Keepalive uses the numbers of the core: the first probe after 30 seconds of silence, then one
 each 10 seconds, and the end after 3 probes with no answer. Without it, a plugin that waits in
@@ -395,8 +397,15 @@ paused clock of the tests moves it).
 
 The count does not pass `u32::MAX`.
 
-`Connector::connect` can be cancelled. The count stays, so a call after a cancelled one waits
-as long as the next try of the cancelled call would.
+`Connector::connect` can be cancelled. The count stays as it was at that moment. A try that
+was cancelled before its end is not counted.
+
+`Connector::reconnect(old)` drops the client `old` and then does the steps of `connect`. The
+order matters. The core keeps the first connection of a plugin id and refuses a second one.
+A client that is not usable still holds its connection, and the machine of the plugin still
+answers the keepalive probes for it. So a plugin that connects again before it drops the old
+client is refused for ever. `reconnect` takes the old client by value, so a plugin cannot get
+the order wrong.
 
 Step 1 is for a plugin whose connection ends soon after each good hello. Without it such a
 plugin would connect again with no wait, for ever.
@@ -412,7 +421,7 @@ once each minute after the first tries. The core logs each refused hello, and th
 each failed try. The crate text tells the author to call `connect` once first.
 
 The work is in a private function that takes a source of streams. `Connector` gives it
-`TcpStream::connect`. The tests give it streams in memory, on the paused clock of tokio.
+`open`. The tests give it streams in memory, on the paused clock of tokio.
 
 The subscriptions and the commands belong to a connection in the core. After a new connection
 the plugin must subscribe and register again. The crate text shows the loop:
@@ -425,7 +434,7 @@ loop {
     if let Err(error) = serve(&mut plugin).await {
         tracing::warn!(%error, "the connection to the core ended");
     }
-    plugin = connector.connect().await;
+    plugin = connector.reconnect(plugin).await;
 }
 ```
 
@@ -483,6 +492,9 @@ has one direction in each build: `hera-rs` never depends on `hera-core`.
 | CUJ 2, events before a response | yes | yes: the test puts two Matrix messages in the input queue of the runtime before the client sends its request |
 | CUJ 3, a second client with the same id gets `Refused` | a close after the hello | yes |
 | CUJ 3, the waits of the `Connector` | yes, on the paused clock | |
+| The `Connector`: a short connection counts as a failure, 60 seconds set the count to zero, 15 seconds for a try with no answer, a cancelled call | yes, on the paused clock | |
+| `reconnect` drops the old client first | yes: the source of streams sees the old stream closed | yes: a client of the same plugin id connects after `reconnect` took the old one |
+| The forms of a refusal | yes: a stream whose read or write fails | |
 | CUJ 4, `busy` | yes | |
 | CUJ 5, a cancelled call gives `Unusable` | yes | |
 | Each request of the table, once | the builders and the readers | yes |
