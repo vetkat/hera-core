@@ -142,7 +142,7 @@ step it checks these rules:
 | The store matches keys and prefixes byte for byte. | `sqlite_answers_as_mem_store_on_random_operations`, which compares `SqliteStore` with `MemStore` |
 | The bot ignores its own events and events that are not current (`is_current` has a proof). | `inbound_3_message_of_the_bot_gives_nothing`, `inbound_8_an_event_that_is_not_current_gives_nothing` |
 | The size rule of the first frame holds for each split, and only for the first frame. | `reader_takes_a_first_frame_of_the_largest_size_however_it_is_split`, `reader_refuses_a_first_frame_that_is_too_large_however_it_is_split`, `reader_has_no_small_limit_after_the_first_request` |
-| The runtime does not wait for Matrix, keeps the order of sends, and answers `busy` when its queue is full. | `a_send_that_waits_does_not_stop_the_loop`, `sends_keep_their_order`, `a_full_queue_drops_a_send_and_answers_busy_to_members` |
+| The runtime does not wait for Matrix, keeps the order of sends, and answers `busy` when its queue is full. | `a_send_that_waits_does_not_stop_the_loop`, `sends_keep_their_order`, `a_full_queue_answers_busy_to_a_send_and_to_members` |
 | A `keys` response has no key of another plugin. | `a_keys_response_has_no_plugin_prefix_and_no_key_of_another_plugin` |
 | The log never shows the plugin token, also when a plugin gives its parameters in the wrong order. | `the_plugin_id_of_a_hello_is_shown_only_when_it_is_safe`, `the_debug_text_and_the_errors_show_no_secret` |
 | The plugin token has 32 to 1024 printable ASCII characters. | `the_token_rule` |

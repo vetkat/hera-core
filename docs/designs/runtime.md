@@ -215,7 +215,8 @@ the actions in their order:
 | `ToPlugin(conn, frame)` | `socket.send(conn, frame)`. It returns at once. |
 | `CloseConnection(conn)` | `socket.close(conn)`. |
 | `Property { conn, did, op }` | It waits for the store, builds the response, and sends it. |
-| `Matrix(action)` | It puts the action in the Matrix queue. |
+| `Send { conn, did, action }` | A send that a plugin asked for. It puts the action in the Matrix queue, and sends the response: `ok`, or `busy` when the queue is full. |
+| `Matrix(action)` | A send of the router itself, such as the refusal of a command. It puts the action in the Matrix queue. |
 | `MembersQuery { conn, did, room }` | It puts the query in the Matrix queue. |
 
 `socket.send` to a connection that has ended does nothing, and a full queue of a plugin closes
@@ -239,10 +240,14 @@ sends keep their order, and the loop does not wait.
   no task. If `run` is dropped, the worker stops. When the input channel closes, the loop
   closes the queue, the worker performs what is left, and `run` returns.
 * The queue holds at most 64 entries.
-* When the queue is full, the loop drops a `Matrix` action and logs a warning. For
-  a `MembersQuery` it sends the failure response `busy`.
-* An error of `send` is logged. The plugin has its `ok` already: the router of T8 gives `ok`
-  when the request is valid, before the send.
+* The loop answers a `Send`. `ok` means that the action is in the queue. It does not mean
+  that the action reached the room. When the queue is full, the response is the failure
+  `busy`, and the plugin can try again. So no plugin gets `ok` for a send that the bot then
+  drops. The router of T8 gave `ok` itself, before the send. It now returns `Send`, which
+  names the connection, and the runtime gives the response.
+* When the queue is full, a `MembersQuery` gets the failure response `busy` too. A `Matrix`
+  action of the router is dropped, with a warning in the log: no plugin asked for it.
+* An error of `send` is logged. The plugin has its `ok` already.
 * The worker sends the response to `members`. On an error of the transport it sends the
   failure response `members failed`.
 * A query of a connection that has ended is still performed, and its response goes nowhere.
@@ -284,6 +289,8 @@ The tests compare parsed JSON, so the order of the fields is not part of the rul
 | `members` | `{"did":"members","success":true,"room":"!r:hs","members":["@a:hs","@b:hs"]}` |
 | `members`, error of the transport | `{"did":"members","success":false,"error":"members failed","room":"!r:hs"}` |
 | `members`, full queue | `{"did":"members","success":false,"error":"busy","room":"!r:hs"}` |
+| `message` and the other sends, in the queue | `{"did":"message","success":true}` |
+| `message` and the other sends, full queue | `{"did":"message","success":false,"error":"busy"}` |
 
 * `keys` gives each key with `<plugin_id>.` removed from the front. A key that does not have
   that prefix is left out; the store never gives one.
@@ -365,10 +372,19 @@ Each action for a plugin goes through the worker of its connection.
 * **Pros:** the response to `members` is in order too. One plugin cannot fill the queue of
   another.
 * **Cons:** up to 64 workers and queues (the socket server allows 64 connections), and a rule
-  for a full queue in each. `Action::Matrix` does not name its connection, so the router must
-  change. Sends of two plugins to one room lose their order.
-* **Reason for Rejection:** more parts, and a change of the router, in a task that connects
-  parts. It is the next step if the shared queue gives trouble: see Risks.
+  for a full queue in each. Sends of two plugins to one room lose their order.
+* **Reason for Rejection:** more parts than the problem needs now. See the next alternative
+  for the smaller step.
+
+### Alternative B2: A limit for each connection inside the one queue
+
+The loop counts the waiting sends of each connection, and answers `busy` above a limit.
+
+* **Pros:** one plugin cannot fill the queue of the others.
+* **Cons:** a counter for each connection, which the loop and the worker share.
+* **Reason for Rejection:** not rejected. The maintainer decided on 2027-01-02: build the
+  `busy` response now, and build this limit if the `busy` response is not enough. Issue 48
+  keeps it. The sign that it is needed: plugins get `busy` because of another plugin.
 
 ### Alternative C: The property store in the queue too
 
@@ -379,11 +395,12 @@ Each action for a plugin goes through the worker of its connection.
 
 * **The Matrix queue fills while the homeserver works.** The loop fills the queue faster than
   the homeserver takes a send. A plugin that sends fast, or a homeserver that limits the rate,
-  fills 64 entries. Then the sends of each plugin are dropped, and the plugins have their
-  `ok`. `Action::Matrix` does not name its connection, so the runtime cannot tell the plugin.
-  *Mitigation:* a warning in the log for each drop. *Not solved here.* The fix is a field for
-  the connection in `Action::Matrix`, with a limit for each connection and a `busy` response.
-  It changes the router and the protocol, so it gets an issue of its own.
+  fills 64 entries. Then each plugin gets `busy` for its sends, also the plugins that send
+  little. *Mitigation:* the plugin knows, and can try again. Alternative B2 is the next step
+  if this happens.
+* **`ok` is not a receipt.** A send that is in the queue can still fail at the homeserver, and
+  only the log shows that. *Mitigation:* the changelog and the protocol text say what `ok`
+  means.
 * **A homeserver that is down holds the queue.** With 64 entries of 30 seconds, a waiting
   send can go out 32 minutes late. *Mitigation:* the small queue. A limit on the age of an
   entry needs a clock in the runtime: Future Improvements.
@@ -401,7 +418,7 @@ Each action for a plugin goes through the worker of its connection.
 
 ## Future Improvements
 
-* The connection in `Action::Matrix`, with a limit for each connection.
+* A limit for each connection in the Matrix queue (Alternative B2, issue 48).
 * A limit on the age of a waiting send, and on the rate of log lines, with a clock that the
   tests can set.
 * A type for the plugin token whose `Debug` text hides it.

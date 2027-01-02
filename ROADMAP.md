@@ -51,6 +51,9 @@ These are out of scope for 0.1.0, as the plan says.
 - A type for the map of connections that the router can change only through the functions with
   a Verus proof. See Future Improvements in
   [the design](docs/designs/verus-connections.md).
+- A limit for each plugin in the queue of sends to Matrix, so that one busy plugin cannot cause
+  `busy` for the others ([#48](https://github.com/vetkat/hera-core/issues/48)). Build it if the
+  `busy` response is not enough.
 - Calls from one plugin to another.
 - Plugin SDKs for languages other than Rust.
 - Plugins other than `ping`.

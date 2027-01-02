@@ -21,8 +21,9 @@ An entry describes a change that a plugin author or an operator of the bot can s
 - The response to `members` has the fields `members`, sorted, and `room`. It can come after the
   responses to later requests: pair it with the request by `room`. The failures are
   `members failed` and `busy`.
-- A message that a plugin sends while 64 sends wait for the homeserver is dropped, with a line
-  in the log. The plugin has its `ok` already.
+- The response `ok` to `message`, `message_formatted`, `reply`, `react` and `redact` means that
+  the bot accepted the send. It does not mean that the send reached the room. While 64 sends
+  wait for the homeserver, the response is the failure `busy`, and the plugin can try again.
 - `hera-proto`: the DaZeus-style `[ascii-size]{json}` framing codec. Kani proves that the codec
   never panics and that a frame survives a round trip
   ([verification](docs/verification.md)).

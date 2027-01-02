@@ -270,8 +270,8 @@ async fn matrix_worker(
 ///
 /// For each input it calls [`decide`] and performs the actions in their order. It waits for
 /// the property store, and never for Matrix: sends and member queries go into a queue of 64
-/// entries, and one worker performs them in order. When that queue is full, a send is dropped
-/// with a log line, and a `members` request gets the failure response `busy`.
+/// entries, and one worker performs them in order. When that queue is full, a send of a plugin
+/// and a `members` request get the failure response `busy`.
 ///
 /// The worker is part of this future, and no task is started. The function returns when
 /// `inbound` is closed and the worker has performed what was in the queue.

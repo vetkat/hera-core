@@ -62,7 +62,7 @@ The designs are in [docs/designs/runtime.md](../../../docs/designs/runtime.md),
 
 `action.rs`
 
-- `pub enum Action { ToPlugin(ConnId, Vec<u8>), Matrix(MatrixAction), Property { conn, did, op }, MembersQuery { conn, did, room }, CloseConnection(ConnId) }`
+- `pub enum Action { ToPlugin(ConnId, Vec<u8>), Matrix(MatrixAction), Send { conn, did, action }, Property { conn, did, op }, MembersQuery { conn, did, room }, CloseConnection(ConnId) }`
 - `pub enum MatrixAction { Message { room, body }, MessageFormatted { room, plain, html }, Reply { room, in_reply_to, body }, React { room, target, emoji }, Redact { room, target, reason } }`
 - `pub enum PropertyOp { Get { key }, Set { key, value }, Delete { key }, Keys { prefix } }`
 
@@ -119,7 +119,7 @@ Requests that a plugin can send. `decide_hello` handles `hello`, `decide_command
 | `hello` | token, plugin id | Authenticates the connection. |
 | `subscribe`, `unsubscribe` | event names | Changes the subscriptions of the connection. |
 | `command` | keyword, optional `{admin_only, rooms}` | Registers a command keyword. |
-| `message` | room, body | `MatrixAction::Message` |
+| `message` | room, body | `Action::Send` with `MatrixAction::Message`. The caller sends the response, as for each send below. |
 | `message_formatted` | room, plain, html | `MatrixAction::MessageFormatted` |
 | `reply` | room, event id, body | `MatrixAction::Reply` |
 | `react` | room, event id, emoji | `MatrixAction::React` |
@@ -309,7 +309,8 @@ Known limits. The code does not check these:
   hold message text and the plugin token. For a `hello` that is refused, the log shows the
   plugin id only when it is a valid id of at most 64 characters and is not the token.
 - The loop waits for the property store and never for Matrix. A full Matrix queue (64 entries)
-  drops a send, and gives `busy` for a `members` request.
+  gives the failure `busy` for a send of a plugin and for a `members` request. `ok` for a send
+  means that it is in the queue.
 - The responses to one plugin come in the order of its requests, but for `members`, which names
   its room.
 
