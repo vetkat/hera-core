@@ -1,17 +1,17 @@
 use thiserror::Error;
 
-/// Largest JSON payload we will accept in a single frame (1 MiB) — guards against
-/// a malicious size prefix forcing an unbounded allocation.
+/// The largest JSON payload that we accept in one frame (1 MiB). The limit stops a hostile size
+/// prefix that asks for an allocation without bound.
 pub const MAX_FRAME: usize = 1024 * 1024;
 
-/// The number of decimal digits of [`MAX_FRAME`]. A size with more digits is refused as soon as
-/// the digits are read, so a peer that sends digits without end is not waited for.
+/// The number of decimal digits of [`MAX_FRAME`]. The decoder refuses a size with more digits
+/// as soon as it reads the digits. So nobody waits for a peer that sends digits without end.
 pub const MAX_SIZE_DIGITS: usize = 7;
 
 /// An error of the framing: the bytes are not a frame, or the text cannot become one.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum FrameError {
-    /// A non-digit, non-newline byte appeared where the size prefix or `{` was expected. From
+    /// A non-digit, non-newline byte appeared in the place of the size prefix or of `{`. From
     /// [`encode_frame`]: the text does not start with `{`, and this is its first byte.
     #[error("unexpected byte {0:#x} where the size or the `{{` of a frame belongs")]
     Unexpected(u8),
@@ -29,7 +29,7 @@ pub enum FrameError {
 /// Encode a JSON object string into a `[ascii-decimal-size]{json}` frame.
 ///
 /// [`frame_bounds`] reads each frame that this function builds. So the text must start with `{`
-/// and be at most [`MAX_FRAME`] bytes long; if not, the result is the error that `frame_bounds`
+/// and be at most [`MAX_FRAME`] bytes long. If not, the result is the error that `frame_bounds`
 /// would give for such a frame. The function does not check that the text is JSON.
 pub fn encode_frame(json: &str) -> Result<Vec<u8>, FrameError> {
     check_payload(json.as_bytes())?;
@@ -49,26 +49,34 @@ fn check_payload(payload: &[u8]) -> Result<(), FrameError> {
     }
 }
 
-/// Allocation-free framing core: locate the payload of the first complete frame in `buf`.
+/// The core of the framing, without allocation: find the payload of the first complete frame in
+/// `buf`.
 ///
-/// Returns `Ok(Some((start, end)))` where `buf[start..end]` is the JSON payload and `end` is the
-/// number of bytes the frame consumes; `Ok(None)` if `buf` holds only a partial frame; `Err` on a
-/// protocol violation. Does **no** UTF-8 validation of the payload and allocates nothing — this is
-/// the part the Kani proofs verify. [`decode_frame`] is a thin wrapper that materializes the payload
-/// as a `String`.
+/// The results:
+///
+/// - `Ok(Some((start, end)))`: `buf[start..end]` is the JSON payload, and `end` is the number of
+///   bytes that the frame consumes.
+/// - `Ok(None)`: `buf` holds only a part of a frame.
+/// - `Err`: the bytes break the protocol.
+///
+/// The function does no UTF-8 check of the payload and allocates nothing. The Kani proofs are
+/// about this function. [`decode_frame`] is a thin wrapper that gives the payload as a `String`.
 ///
 /// # Verified (Kani)
 ///
 /// Machine-checked properties of this function (see the [`crate::verification`] page):
 ///
-/// - **Round-trip** — `encode_frame` output is located back exactly (content + length preserved).
-/// - **Streaming-split** — a complete frame followed by arbitrary trailing bytes is located unchanged
-///   and consumes only its own bytes, so multi-frame buffers split unambiguously.
-/// - **Incompleteness** — every strict prefix of a valid frame yields `Ok(None)` (no early/spurious frame).
-/// - **Errors** — a leading non-digit byte ⇒ [`FrameError::Unexpected`]; a declared size over
+/// - Round trip: the function finds back the output of `encode_frame` exactly, with the same
+///   content and length.
+/// - Split of a stream: the function finds a complete frame unchanged when arbitrary bytes
+///   follow it, and the frame consumes only its own bytes. So a buffer with more than one frame
+///   splits in one way only.
+/// - Incomplete input: every strict prefix of a valid frame yields `Ok(None)`. No frame comes
+///   early, and no false frame comes.
+/// - Errors: a leading non-digit byte ⇒ [`FrameError::Unexpected`]. A declared size over
 ///   [`MAX_FRAME`], or more than [`MAX_SIZE_DIGITS`] digits with or without a `{` ⇒
-///   [`FrameError::Oversize`]; a declared size of 0 ⇒ [`FrameError::Empty`].
-/// - **Panic-freedom** — never panics on any input.
+///   [`FrameError::Oversize`]. A declared size of 0 ⇒ [`FrameError::Empty`].
+/// - No panic: the function never panics on any input.
 pub fn frame_bounds(buf: &[u8]) -> Result<Option<(usize, usize)>, FrameError> {
     let mut i = 0;
     while i < buf.len() && (buf[i] == b'\n' || buf[i] == b'\r') {
@@ -83,7 +91,7 @@ pub fn frame_bounds(buf: &[u8]) -> Result<Option<(usize, usize)>, FrameError> {
         i += 1;
     }
     if i == buf.len() {
-        return Ok(None); // ran out while reading (possibly empty) size
+        return Ok(None); // the buffer ended in the size, which can be empty
     }
     if i == size_start {
         return Err(FrameError::Unexpected(buf[i])); // no digits before a non-newline byte
@@ -114,10 +122,10 @@ pub fn frame_bounds(buf: &[u8]) -> Result<Option<(usize, usize)>, FrameError> {
     Ok(Some((i, end)))
 }
 
-/// Decode one frame, materializing the JSON payload as an owned `String`.
+/// Decode one frame, and give the JSON payload as an owned `String`.
 ///
-/// Thin wrapper over [`frame_bounds`]; the only added effects are the payload UTF-8 check and the
-/// allocation. Returns the payload and the number of bytes consumed.
+/// Thin wrapper over [`frame_bounds`]. The only added effects are the payload UTF-8 check and
+/// the allocation. Returns the payload and the number of bytes consumed.
 pub fn decode_frame(buf: &[u8]) -> Result<Option<(String, usize)>, FrameError> {
     match frame_bounds(buf)? {
         Some((start, end)) => {
@@ -130,11 +138,14 @@ pub fn decode_frame(buf: &[u8]) -> Result<Option<(String, usize)>, FrameError> {
     }
 }
 
-// Kani proofs of the framing core. They target `frame_bounds` (allocation-free, no payload UTF-8
-// work) so CBMC stays tractable — proving round-trip through the `String`-returning `decode_frame`
-// is intractable for CBMC and unnecessary: the wrapper is trivially correct and unit-tested.
-// Run with `cargo kani -p hera-proto` (CI does this; see docs/verification.md). Bounds are small by
-// design — the framing logic is uniform in payload length, so small inputs exercise every branch.
+// Kani proofs of the framing core. They are about `frame_bounds`, which allocates nothing and
+// does no UTF-8 work on the payload. So CBMC can finish. A proof of the round trip through
+// `decode_frame`, which returns a `String`, is too large for CBMC. It is also not necessary:
+// the wrapper is trivially correct and has unit tests.
+//
+// Run with `cargo kani -p hera-proto`. CI does this, see docs/verification.md. The bounds are
+// small by design. The framing logic is uniform in the payload length, so small inputs go
+// through every branch.
 #[cfg(kani)]
 mod proofs {
     use super::*;
@@ -180,8 +191,9 @@ mod proofs {
         }
     }
 
-    /// Streaming: a complete frame followed by ARBITRARY trailing bytes is located unchanged and
-    /// consumes only its own bytes — so a multi-frame buffer splits unambiguously.
+    /// Streaming: the function finds a complete frame unchanged when ARBITRARY bytes follow it,
+    /// and the frame consumes only its own bytes. So a buffer with more than one frame splits
+    /// in one way only.
     #[kani::proof]
     #[kani::unwind(8)]
     fn split_ignores_trailing() {
@@ -192,8 +204,8 @@ mod proofs {
         }
     }
 
-    /// Incompleteness: every STRICT prefix of a valid frame yields `Ok(None)` — the decoder never
-    /// emits a frame early and never errors on valid-so-far input.
+    /// Incompleteness: every STRICT prefix of a valid frame yields `Ok(None)`. The decoder never
+    /// emits a frame early, and it never gives an error for input that is valid so far.
     #[kani::proof]
     #[kani::unwind(8)]
     fn strict_prefix_is_none() {
@@ -203,7 +215,7 @@ mod proofs {
         assert!(frame_bounds(&full[..k]).unwrap().is_none());
     }
 
-    /// A leading non-digit (non-newline) byte is rejected as `Unexpected`.
+    /// A leading non-digit (non-newline) byte gives the error `Unexpected`.
     #[kani::proof]
     #[kani::unwind(4)]
     fn leading_nondigit_errs() {
@@ -213,11 +225,11 @@ mod proofs {
         assert!(matches!(frame_bounds(&buf), Err(FrameError::Unexpected(_))));
     }
 
-    /// A declared size greater than `MAX_FRAME` is rejected as `Oversize` (no huge allocation).
+    /// A declared size greater than `MAX_FRAME` gives the error `Oversize` (no huge allocation).
     #[kani::proof]
     #[kani::unwind(12)]
     fn oversize_is_rejected() {
-        // MAX_FRAME = 1<<20 = 1048576; "1048577" = MAX_FRAME + 1.
+        // MAX_FRAME = 1<<20 = 1048576, and "1048577" = MAX_FRAME + 1.
         assert!(matches!(
             frame_bounds(b"1048577{"),
             Err(FrameError::Oversize)
@@ -225,7 +237,7 @@ mod proofs {
     }
 
     /// The encoder accepts exactly a text that is not empty and starts with `{`, for each text of
-    /// 0 to 4 printable bytes. (The size rule needs a text of more than `MAX_FRAME` bytes; a unit
+    /// 0 to 4 printable bytes. (The size rule needs a text of more than `MAX_FRAME` bytes. A unit
     /// test checks it.)
     #[kani::proof]
     #[kani::unwind(8)]
@@ -237,7 +249,7 @@ mod proofs {
         assert!(accepted == (len > 0 && bytes[0] == b'{'));
     }
 
-    /// The smallest text that the encoder accepts, `{`, is located back exactly.
+    /// The decoder finds back exactly the smallest text that the encoder accepts, `{`.
     #[kani::proof]
     #[kani::unwind(8)]
     fn encode_smallest_then_bounds_roundtrips() {
@@ -248,7 +260,7 @@ mod proofs {
         assert!(frame_bounds(&framed) == Ok(Some((1, 2))));
     }
 
-    /// A declared size of 0, written with 1 to 7 zeros, is rejected as `Empty`.
+    /// A declared size of 0, written with 1 to 7 zeros, gives the error `Empty`.
     #[kani::proof]
     #[kani::unwind(12)]
     fn zero_size_is_empty() {
@@ -259,8 +271,8 @@ mod proofs {
         assert!(frame_bounds(&buf[..=zeros]) == Err(FrameError::Empty));
     }
 
-    /// More than `MAX_SIZE_DIGITS` digits are rejected as `Oversize`, whatever the digits are and
-    /// whatever follows them. So a peer that sends digits without end is not waited for.
+    /// More than `MAX_SIZE_DIGITS` digits give the error `Oversize`, for all digits and for all
+    /// bytes that follow them. So nobody waits for a peer that sends digits without end.
     #[kani::proof]
     #[kani::unwind(12)]
     fn too_many_digits_are_oversize() {
@@ -358,7 +370,7 @@ mod tests {
         assert_eq!(frame_bounds(b"0{"), Err(FrameError::Empty));
         assert_eq!(frame_bounds(b"000{"), Err(FrameError::Empty));
         assert_eq!(frame_bounds(b"0000000{"), Err(FrameError::Empty));
-        // The size 1 is a frame for the codec. Its payload is not JSON; the reader refuses that.
+        // The size 1 is a frame for the codec. Its payload is not JSON. The reader refuses that.
         assert_eq!(frame_bounds(b"1{"), Ok(Some((1, 2))));
         assert_eq!(frame_bounds(b"0000002{}"), Ok(Some((7, 9))));
     }

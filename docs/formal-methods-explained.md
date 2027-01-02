@@ -81,7 +81,7 @@ How it works:
    iteration.
 2. Verus turns each function and its contract into verification conditions. These are formulas
    that say: if the preconditions hold, the postconditions follow.
-3. An SMT solver, Z3, tries to prove the formulas. If it can, the function is verified for each
+3. An SMT solver, Z3, tries to prove the formulas. If it can, the function is correct for each
    input of any size. If it cannot, Verus points at the assertion or postcondition that it could
    not prove. It gives no counterexample.
 
@@ -100,8 +100,8 @@ change of a state machine". The rules of Hera's router about its connections hav
 form.
 
 Verus has a cost. It verifies a subset of Rust. To use it on existing code, you usually add
-`spec` functions and contracts, and you sometimes change the code so that Z3 can follow the
-reasoning. That takes time to learn and to do.
+`spec` functions and contracts. Sometimes you also change the code so that Z3 can follow the
+logic. That takes time to learn and to do.
 
 ## Kani and Verus side by side
 
@@ -123,13 +123,13 @@ different work, and a project can use both.
 ## How Hera uses them
 
 - The framing codec of `hera-proto` uses Kani. The codec is a function on bytes. Kani proves the
-  round trip, the split of a stream into frames, that a part of a frame gives no frame, the
-  errors, and that the code does not panic. The `kani` job in CI runs these proofs on each pull
+  round trip, the split of a stream into frames and the errors. It also proves that a part of
+  a frame gives no frame, and that the code does not panic. The `kani` job in CI runs these proofs on each pull
   request.
 - The safety rules of `hera-core` use Kani on small functions. Each rule that Kani can check is
-  a function of its own on bytes, `bool`, integers or short text: the token rule, the key
-  namespace of a plugin, admin gating, the size rule of the first frame, the age rule and the
-  link rule.
+  a function of its own on bytes, `bool`, integers or short text. The rules are the
+  token rule, the key namespace of a plugin and the admin gate. The size rule of the first
+  frame, the age rule and the link rule are such functions too.
 - A test checks that the router uses those functions. The test
   `the_safety_rules_hold_in_every_reachable_state` runs `decide` in each state that a fixed list
   of inputs can reach, and checks ten rules after each step. It is a test, not a proof.
@@ -138,11 +138,11 @@ different work, and a project can use both.
   for any number of connections that each one changes only the connections that it names, and
   that no two connections get the same plugin id. Kani gave no result on these rules.
 
-[`verification.md`](verification.md) has the list of each rule and how it is checked.
+[`verification.md`](verification.md) has the list of each rule and its check.
 
 ## More to read
 
 - Kani: <https://model-checking.github.io/kani/>
 - Verus: <https://verus-lang.github.io/verus/guide/>
-- The fastest way to learn both is to run them. Make an `assert!` false and look at the
-  counterexample from Kani. Make an `ensures` weaker and look at what Verus reports.
+- The fastest way to learn both is to run them. Make an `assert!` false and read the
+  counterexample from Kani. Make an `ensures` weaker and read what Verus reports.

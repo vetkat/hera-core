@@ -78,7 +78,7 @@ impl fmt::Debug for Config {
 /// and not a space, a quote or a backslash.
 ///
 /// Such a token has the same bytes in JSON, so its size in a `hello` is known. A line end from
-/// a secret file is refused.
+/// a secret file makes the token not valid.
 fn valid_token(token: &[u8]) -> bool {
     (MIN_TOKEN..=MAX_TOKEN).contains(&token.len())
         && token

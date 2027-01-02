@@ -19,7 +19,7 @@ pub struct Response {
     /// The action this responds to (echoes the request's `do`), if known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub did: Option<String>,
-    /// Whether the request succeeded.
+    /// True when the request succeeded.
     pub success: bool,
     /// A human-readable error message when `success` is false.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,7 +50,7 @@ impl Response {
         }
     }
 
-    /// Builder-style insert of a result field `k` = `v`, returning `self`.
+    /// Inserts a result field `k` = `v` and returns `self`, in the style of a builder.
     pub fn with(mut self, k: &str, v: Value) -> Self {
         self.result.insert(k.to_owned(), v);
         self

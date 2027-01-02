@@ -1,0 +1,27 @@
+# Accepted text-check findings. One entry per line:
+#   rule | file pattern | word (optional) | reason
+# The rule is required and cannot be *. tools/text_check.py has the rules.
+
+# Fixed technical terms.
+word | * | harness | the Kani name for a proof function
+word | * | verif | what Kani and Verus do, and the name of the workflow and of the crate key
+ing-form | * | framing | the name of the layer that cuts the byte stream into frames
+ing-form | * | versioning | the name of the subject and of the file docs/versioning.md
+ing-form | * | heading | the noun, a heading of a document
+passive | * | bounded | a bounded queue or channel is a fixed term
+word | docs/superpowers/plans/*.md | modify | a fixed word in the headings of the plan template
+
+# A state of a thing, which the checker reads as a passive verb.
+passive | * | authenticated | the state of a connection after a correct hello
+
+# Quotes.
+passive | docs/designs/proofs.md | Alternative A is done | the words of the maintainer
+
+# The first plan. Links point to its task headings, so the headings keep their dashes.
+dash | docs/superpowers/plans/2026-06-26-hera-core.md | Task  | a task heading that links point to
+ing-form | docs/superpowers/plans/2026-06-26-hera-core.md | | the first plan, kept as the record of what was planned
+passive | docs/superpowers/plans/2026-06-26-hera-core.md | | the first plan, kept as the record of what was planned
+sentence-length | docs/superpowers/plans/2026-06-26-hera-core.md | | the first plan, kept as the record of what was planned
+paragraph-length | docs/superpowers/plans/2026-06-26-hera-core.md | | the first plan, kept as the record of what was planned
+perfect-tense | docs/superpowers/plans/2026-06-26-hera-core.md | | the first plan, kept as the record of what was planned
+word | docs/superpowers/plans/2026-06-26-hera-core.md | | the first plan, kept as the record of what was planned

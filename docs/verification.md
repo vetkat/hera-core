@@ -1,12 +1,12 @@
 # Formal verification
 
 Hera checks the parts of the core that do no I/O with a model checker, next to the unit tests.
-This document lists what is proved, what only tests check, and how to run the proofs.
+This document lists the proofs, the rules that only tests check, and how to run the proofs.
 [`formal-methods-explained.md`](formal-methods-explained.md) explains the tools.
 
-## What is proven today
+## The proofs of today
 
-### `hera-proto` framing codec — Kani
+### `hera-proto` framing codec: Kani
 
 The codec has two layers, so that the logic with a proof allocates nothing:
 
@@ -54,7 +54,7 @@ content and each size: scan the digits, check the `{`, take `size` bytes. So sma
 inputs reach each branch. `oversize_is_rejected` covers a size of 7 digits. A larger unwind
 bound costs time and covers nothing more.
 
-### `hera-core` core functions — Kani
+### `hera-core` core functions: Kani
 
 Kani did not finish in 12 minutes on parts of the router's `decide`: its state and inputs are
 `String`, `BTreeMap` and `serde_json::Value`. [The design](designs/proofs.md) has the
@@ -73,13 +73,13 @@ bytes, `bool`, integers or short text, and Kani proves that function. The proofs
 | `the_age_rule_is_the_distance_to_the_clock_on_both_sides` | `matrix.rs` | `is_current` is true exactly when the event is at most 120 seconds (120 000 ms) before or after the clock. All pairs of `u64`; no overflow. |
 | `a_link_input_comes_exactly_for_a_change_and_names_the_new_state` | `matrix.rs` | `link_input` gives an input exactly for a change of the link, and it names the new state. All 4 inputs. |
 
-The longest takes about 63 seconds; the others take at most 3 seconds (Kani 0.69.0,
+The longest takes about 63 seconds, and the others take at most 3 seconds (Kani 0.69.0,
 2027-01-01). For each harness, a change that breaks its rule made the harness fail.
 
 What the namespace proofs do not show: a plugin names its own id in `hello`, and all plugins
-share one token. The namespaces of two ids are apart; a process is not held to one id.
+share one token. The namespaces of two ids are apart. Nothing holds a process to one id.
 
-### `hera-conn` connection steps — Verus
+### `hera-conn` connection steps: Verus
 
 The router changes its map of connections only through four functions of the crate `hera-conn`.
 Verus proves each one for any number of connections and for plugin ids of any length.
@@ -99,11 +99,11 @@ Twelve changes that break a rule each made Verus report an error.
 
 What Verus does not prove:
 
-- The router is outside the proof. That `decide` calls these functions with the right
-  connection, and changes the map in no other way, is checked by the state walk and by review.
-- The specifications of `BTreeMap` and `String` in `vstd`, the library of Verus, are taken as
-  true.
-- Verus reads the standard library of Rust 1.100.1. The daemon is built with Rust 1.101.
+- The router is outside the proof. The state walk and review check that `decide` calls these
+  functions with the right connection, and changes the map in no other way.
+- Verus takes the specifications of `BTreeMap` and `String` in `vstd`, the library of Verus,
+  as true.
+- Verus reads the standard library of Rust 1.100.1. The build of the daemon uses Rust 1.101.
 
 ### `hera-core`: rules checked by tests, not proofs
 
@@ -116,9 +116,9 @@ its one start state. It is a test, not a proof: it says nothing about other inpu
 step it checks these rules:
 
 1. A connection that the router asks to close is not in the state.
-2. A connection is authenticated exactly when it has a valid plugin id, and at most one
+2. A connection has the flag `authed` exactly when it has a valid plugin id, and at most one
    connection has a given id.
-3. A frame goes only to a connection that is authenticated.
+3. A frame goes only to a connection with the flag `authed`.
 4. The key of each property action is in the namespace of the plugin of its connection.
 5. A request before `hello` gives no action for another connection and changes no other
    connection.
@@ -183,17 +183,17 @@ cargo verus verify -p hera-conn
 
 CI runs the proofs in [`.github/workflows/verify.yml`](../.github/workflows/verify.yml), on each
 push and each pull request. The job fails when fewer harnesses verify than it expects, and it has
-a time limit of 30 minutes. The job `verus` in the same file runs the Verus proofs. Both jobs
-are required checks: a pull request cannot merge while one is red.
+a time limit of 30 minutes. The job `verus` in the same file runs the Verus proofs. The
+branches require both jobs: a pull request cannot merge while one fails.
 
 The proofs run in an image with Kani in it, `ghcr.io/vetkat/hera-core/kani-ci:<version>`, built
 from [`Dockerfile.kani`](../Dockerfile.kani). So a run does not install Kani. The `ensure-image`
 job of the workflow builds and publishes the image only when the pinned version changes.
 
-To move to a new Kani version, change `KANI_VERSION` in `verify.yml` and the tag of the container
-`hera-core/kani-ci:<version>` to the same version, in one pull request. The CI of that pull
-request builds the new image and runs the proofs again, so the change merges only when the new
-version verifies all of them. `renovate.json` has a rule that changes both, for when Renovate
+To move to a new Kani version, make two changes in one pull request. Change `KANI_VERSION` in
+`verify.yml`, and change the tag of the container `hera-core/kani-ci:<version>` to the same
+version. The CI of that pull request builds the new image and runs the proofs again. So the
+change merges only when the new version verifies all of them. `renovate.json` has a rule that changes both, for when Renovate
 runs on this repository.
 
 ## Roadmap

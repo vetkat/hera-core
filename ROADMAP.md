@@ -8,8 +8,8 @@ links to its issue. The maintainer decides what moves from Ideas to a release.
 
 ## 0.1.0: the core, proven by a ping plugin
 
-The first release. An E2EE Matrix bot daemon with an out-of-process plugin protocol. It is done
-when the `ping` plugin answers `!ping` with `pong` in a real Matrix room.
+The first release. An E2EE Matrix bot daemon with an out-of-process plugin protocol. The goal:
+the `ping` plugin answers `!ping` with `pong` in a real Matrix room.
 
 - [x] T1: the workspace, the lints, the SUPER/SPIRALS document and CI
 - [x] T2: the framing codec of `hera-proto`, with Kani proofs
@@ -25,8 +25,8 @@ when the `ping` plugin answers `!ping` with `pong` in a real Matrix room.
 - [x] T12: the configuration, the runtime loop and `main` ([#5](https://github.com/vetkat/hera-core/issues/5))
 - [ ] T13: `hera-rs`, the Rust plugin SDK ([#6](https://github.com/vetkat/hera-core/issues/6))
 - [ ] T14: `hera-plugin-ping` and the test of the full loop ([#8](https://github.com/vetkat/hera-core/issues/8))
-- [x] T15: machine-checked proofs of property namespacing, admin gating, the first-frame rule
-  and two rules of the transport, with a test over every reachable state of the router
+- [x] T15: machine-checked proofs of the property namespace, the admin gate, the first-frame
+  rule and two rules of the transport. A test goes over every reachable state of the router.
 - [x] Verus proofs of the steps on the map of connections, in the crate `hera-conn`
   ([#45](https://github.com/vetkat/hera-core/issues/45))
 - [ ] T16: the deploy manifests and the E2EE first-run runbook ([#10](https://github.com/vetkat/hera-core/issues/10))
@@ -47,7 +47,7 @@ when the wire protocol is ready for that promise.
 
 These are out of scope for 0.1.0, as the plan says.
 
-- Scoping of the bot to a Matrix space.
+- A limit of the bot to one Matrix space.
 - A type for the map of connections that the router can change only through the functions with
   a Verus proof. See Future Improvements in
   [the design](docs/designs/verus-connections.md).
@@ -59,9 +59,9 @@ These are out of scope for 0.1.0, as the plan says.
 - Plugins other than `ping`.
 - An automated integration test of the E2EE path.
 - A `MEMBER` event.
-- A tool that changes the store passphrase of the Matrix transport while the bot is stopped. It
+- A tool that changes the store passphrase of the Matrix transport while the bot does not run. It
   opens the store key with the old passphrase and wraps it with the new one, in each database
   file of the store. Until then, a new passphrase needs a new store and a new device.
 - A time limit for a plugin connection that is silent, with a ping of the protocol. TCP
-  keepalive already frees the plugin id of a plugin whose machine or network failed; a ping
+  keepalive already frees the plugin id of a plugin whose machine or network failed. A ping
   would also catch a plugin that is alive and does nothing.

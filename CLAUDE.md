@@ -1,81 +1,110 @@
-# hera-core — project conventions
+# hera-core: project conventions
 
-Hera is a Matrix-native, DaZeus-style bot: a small Rust **core daemon** plus a language-agnostic
-**plugin protocol**. This repo is a single Cargo **workspace** (the `hera` workspace); member crates
-live under `crates/`.
+Hera is a bot for Matrix in the style of DaZeus. It has a small core daemon in Rust and a plugin
+protocol that any language can use. This repo is one Cargo workspace (the `hera` workspace). Its
+member crates are in `crates/`.
 
-These conventions are **standing rules for every change** — they are not restated in each issue.
-The implementation plan in [`docs/superpowers/plans/2026-06-26-hera-core.md`](docs/superpowers/plans/2026-06-26-hera-core.md)
-is the task-by-task source of truth (full code + TDD steps); an issue that references a task `Tn`
-means "implement that task, following these conventions."
+These conventions hold for every change. An issue does not repeat them. The
+implementation plan in
+[`docs/superpowers/plans/2026-06-26-hera-core.md`](docs/superpowers/plans/2026-06-26-hera-core.md)
+is the source of truth for each task, with the full code and the TDD steps. An issue that names a
+task `Tn` means: build that task, and follow these conventions.
 
 ## SUPER / SPIRALS
 
-Read and follow [`docs/SUPER-SPIRALS.md`](docs/SUPER-SPIRALS.md). The non-negotiables:
+Read and follow [`docs/SUPER-SPIRALS.md`](docs/SUPER-SPIRALS.md). These rules have no exception:
 
-- **The router `decide(&mut RouterState, Input) -> Vec<Action>` is PURE — no I/O.** It returns intent
-  (`Action`s); the runtime at the edge executes them.
-- **Effects live behind injected traits** (`MatrixTransport`, `PluginSocket`, `PropertyStore`), with
-  real impls in production and in-memory fakes in tests. Logic never constructs its own collaborators.
-- **Explicit, linear data flow:** `Input` → `decide` → `Action`s → runtime. No hidden global state.
+- The router `decide(&mut RouterState, Input) -> Vec<Action>` is pure. It does no I/O. It returns
+  intent (`Action`s), and the runtime at the edge executes them.
+- Effects are behind injected traits (`MatrixTransport`, `PluginSocket`, `PropertyStore`).
+  Production has the real implementations, and tests have in-memory fakes. Logic never constructs
+  its own collaborators.
+- The data flow is explicit and linear: `Input` → `decide` → `Action`s → runtime. There is no
+  hidden global state.
 
-## TDD — always
+## TDD, always
 
-Every code change goes red → green → refactor:
+Every code change goes red, green, refactor:
 
 1. Write the failing test first.
-2. Run it; confirm it fails for the expected reason.
+2. Run it. Confirm that it fails for the expected reason.
 3. Write the minimal code to pass.
-4. Run the test; confirm green.
+4. Run the test. Confirm that it passes.
 5. Commit.
 
-Commit frequently in small steps. Prefer many focused commits over one large one. Tests use the
-in-memory fakes (`MemStore`, `FakeMatrix`, fake socket) — **never real network/disk/clock in tests.**
+Commit often, in small steps. Many focused commits are better than one large commit. Tests use the
+in-memory fakes (`MemStore`, `FakeMatrix`, fake socket). Tests never use the real network, the
+real disk or the real clock.
 
 ## Totality (enforced)
 
-No `unwrap()` / `expect()` / `panic!()` / `todo!()` / `unimplemented!()` in non-test code — they are
-`deny`-level clippy lints in the workspace `Cargo.toml`. Fallible operations return `Result` / `Option`.
-`unsafe` is forbidden workspace-wide.
+Code outside tests has no `unwrap()`, `expect()`, `panic!()`, `todo!()` or `unimplemented!()`.
+The workspace `Cargo.toml` makes each of them a clippy lint at the level `deny`. An operation that
+can fail returns `Result` or `Option`. The workspace forbids `unsafe`.
 
 ## Formal verification (Kani, with a test over the reachable states)
 
-Verification is a first-class deliverable on the pure parts, alongside unit tests — do it whenever a
-task touches these, even if the issue text is terse. [`docs/verification.md`](docs/verification.md)
-lists each rule and how it is checked; keep it true.
+Verification of the pure parts is a deliverable of its own, next to the unit tests. Do it each
+time a task touches these parts, also when the issue text is short.
+[`docs/verification.md`](docs/verification.md) lists each rule and the check for it. Keep it true.
 
-- **`hera-proto` codec** → Kani harnesses: round-trip (`frame_bounds` finds back what `encode_frame`
-  wrote) and panic-freedom over bounded inputs.
-- **Router, socket and transport rules** → Kani cannot finish on `decide` itself (`String`,
+- `hera-proto` codec → Kani harnesses: a round trip (`frame_bounds` finds back what
+  `encode_frame` wrote) and freedom from panics over bounded inputs.
+- Router, socket and transport rules → Kani cannot finish on `decide` itself (`String`,
   `BTreeMap`, `serde_json`). So put a safety rule in a small function on bytes, `bool`, integers or
-  short text, and prove that function with Kani. Examples: property-key namespacing
-  (`valid_plugin_id`, `namespaced_key`), admin gating (`command_verdict`), the token rule
+  short text, and prove that function with Kani. Examples: the namespace of property keys
+  (`valid_plugin_id`, `namespaced_key`), the admin gate (`command_verdict`), the token rule
   (`token_accepted`).
-- **The use of those functions in `decide`** → the test
-  `the_safety_rules_hold_in_every_reachable_state` runs `decide` in every state that its list of
-  inputs can reach, and checks the safety rules after each step. Add a new kind of `Input` to its
-  list, and a new safety rule about the connections to its checks. It is a test, not a proof: say
+- The use of those functions in `decide` → the test
+  `the_safety_rules_hold_in_every_reachable_state`. It runs `decide` in every state that its list
+  of inputs can reach. It checks the safety rules after each step. Add a new kind of `Input` to its
+  list, and a new safety rule about the connections to its checks. It is a test and no proof. Say
   so when you describe it.
-- Place proofs in a module `proofs` behind `#[cfg(kani)]`, in the file of the function. Run
-  `cargo kani -p hera-proto -p hera-core` if Kani is available; otherwise CI runs it. Raise the
+- Put proofs in a module `proofs` behind `#[cfg(kani)]`, in the file of the function. Run
+  `cargo kani -p hera-proto -p hera-core` if you have Kani. If you do not, CI runs it. Raise the
   expected number of harnesses in `.github/workflows/verify.yml` when you add one.
-- Check each new proof and each new rule of the state walk once with a wrong version of the code:
-  it must fail.
-- **The map of connections** → Verus, in the crate `hera-conn`. Change that map only through the
+- Check each new proof and each new rule of the state walk once with a wrong version of the code.
+  It must fail.
+- The map of connections → Verus, in the crate `hera-conn`. Change that map only through the
   functions of `hera-conn`. A new step on the map goes into that crate with a proof. Do not use
   `assume`, `admit` or `external_body` there.
 
-## Definition of done (per task)
+## Prose
 
-- New behavior is covered by a failing-then-passing test.
+Write all prose with the skill `ste80-humanizer`: documents, READMEs, comments and doc comments,
+commit messages, and the text of pull requests and issues. The main rules:
+
+- One idea for each sentence, and short sentences.
+- Active voice. Name who acts.
+- Plain words, and one term for each thing.
+- No dash as sentence glue and no semicolon.
+- Keep every fact, number and identifier exact.
+
+`python3 -m tools.text_check` checks the Markdown files and the Rust comments against these
+rules. The git hook in `.githooks/` runs it before each commit. Turn the hook on once after a
+clone: `git config core.hooksPath .githooks`.
+
+For a commit from Claude Code the hook also wants a review stamp. Run the skill on the staged
+text, stage the result, then run `python3 -m tools.review_stamp stamp`. Do not commit with
+`--no-verify`.
+
+The check is a heuristic. When it reports a quote, a name or a fixed technical term, add a line
+with a reason to `.ste-allow`. Rewrite all other findings.
+
+## Definition of done (for each task)
+
+- A test that failed first and then passed covers each new behaviour.
 - `cargo test --all --all-features` passes.
-- `cargo fmt --all -- --check` and `cargo clippy --all-targets --all-features -- -D warnings` are clean.
-- Verification harnesses added/updated where the task touches the codec or router.
+- `cargo fmt --all -- --check` and `cargo clippy --all-targets --all-features -- -D warnings` are
+  clean.
+- The verification harnesses are new or up to date where the task touches the codec or the
+  router.
 - `CHANGELOG.md` has an entry under Unreleased for each change that a plugin author or an operator
-  can see, and `ROADMAP.md` is up to date. See the next section.
-- A **code-review self-pass** has been run and its findings addressed.
-- Work is committed on the current branch (the CI/PR/label flow is handled by the wrapper — do **not**
-  open the PR or move labels yourself).
+  can see, and `ROADMAP.md` is up to date. See the section about versions.
+- `python3 -m tools.text_check` is clean.
+- You did a code review of your own work and fixed its findings.
+- The work is a commit on the current branch. The wrapper does the CI, PR and label flow. Do not
+  open the PR or move labels yourself.
 
 ## Specs, plans and EGM reviews
 
@@ -107,14 +136,14 @@ The rules:
 
 - A task `Tn` already has a plan. Before you start it, check that plan against the current code and
   the pinned dependencies. If the plan is wrong or leaves a decision open, do steps 1 and 2 for the
-  task, and add a note under its heading in the plan that links to the design. If not, build it.
+  task. Then add a note under its heading in the plan that links to the design. If not, build it.
 - A bug fix or a dependency bump needs no spec, unless it changes a contract that
   [`docs/versioning.md`](docs/versioning.md) lists.
 - An agent can start an EGM review without asking, but not after a small edit.
 - Before a release, run `/egm:egm-drift-report docs/`. It compares the documents with the code. Fix
   what it finds, or give it to the maintainer.
 - An EGM review does not replace the tests, the verification harnesses or the code review.
-- If EGM is not available, as in a CI run, say in the PR that the review is still to be done. Do not
+- If EGM is not available, as in a CI run, say in the PR that nobody did the review yet. Do not
   tick its checkbox.
 
 ## Versions, changelog and roadmap
@@ -130,18 +159,20 @@ The rules:
 
 ## Do not touch (protected paths)
 
-Never create or modify CI, secrets, or deploy config — these are human-owned and will be rejected:
-`.github/**`, `*.sops.yaml`, `**/secrets/**`, `flux-system/**`, `clusters/**`. If a task seems to
-require changing one of these, stop and leave a note in the work instead.
+Never create or change CI, secrets or deploy configuration. A person owns these, and the project
+rejects such a change: `.github/**`, `*.sops.yaml`, `**/secrets/**`, `flux-system/**`,
+`clusters/**`. If a task seems to need a change to one of these, stop and leave a note in the
+work.
 
 The rule is for work on a task or an issue. When the maintainer asks for a change to CI in so many
-words, the change is allowed. Say in the PR that the maintainer asked for it.
+words, you can make the change. Say in the PR that the maintainer asked for it.
 
 ## Stack notes
 
-- **Rust 2021**, MSRV pinned in the workspace manifest; pin crate versions (Renovate bumps them).
-- **SQLite** (`rusqlite`) for the property store; `matrix-sdk` (SQLite store, E2EE) for the transport.
-- **Wire protocol:** DaZeus-style `[ascii-decimal-size]{json}` framing; `do`/`get` requests, subscribed
-  `event`s, `command` registration, a namespaced KV `property` store.
-- **`matrix-sdk` drifts** — verify its API against current docs.rs for the pinned version before writing
-  transport code.
+- Rust 2021. The workspace manifest pins the MSRV. Pin crate versions (Renovate bumps them).
+- SQLite (`rusqlite`) for the property store. `matrix-sdk` (SQLite store, E2EE) for the transport.
+- Wire protocol: frames in the style of DaZeus, `[ascii-decimal-size]{json}`. It has `do` and
+  `get` requests, `event`s for subscribers, `command` registration and a `property` store of keys
+  and values with a namespace for each plugin.
+- `matrix-sdk` changes often. Before you write transport code, compare its API with the current
+  docs.rs pages of the pinned version.

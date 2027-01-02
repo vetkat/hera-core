@@ -268,8 +268,9 @@ pub struct MatrixClient {
 impl MatrixClient {
     /// Opens the SDK store, restores the session of the device and checks the access token.
     ///
-    /// If a recovery key is configured and the device does not have the cross-signing keys, the
-    /// key is used. An error of any step is returned: the bot must not start then.
+    /// If the configuration has a recovery key and the device does not have the cross-signing
+    /// keys, the client uses the key. The function returns an error of any step: the bot must
+    /// not start then.
     pub async fn connect(config: &MatrixConfig) -> anyhow::Result<Self> {
         let client = Client::builder()
             .homeserver_url(&config.homeserver_url)
@@ -328,9 +329,9 @@ impl MatrixClient {
 
     /// Gives the runtime the inputs of Matrix, until the homeserver refuses the access token.
     ///
-    /// Call it once. It sends [`MatrixInput::Connected`] first. It returns only with an error;
-    /// to stop it, drop its future. A closed `inbound` channel is not an error: the inputs are
-    /// then dropped.
+    /// Call it once. It sends [`MatrixInput::Connected`] first. It returns only with an error.
+    /// To stop it, drop its future. A closed `inbound` channel is not an error: the inputs
+    /// then go nowhere.
     pub async fn run_sync(&self, inbound: mpsc::Sender<Input>) -> anyhow::Result<()> {
         let own = self
             .client
@@ -338,7 +339,7 @@ impl MatrixClient {
             .context("the SDK client has no session")?
             .to_string();
 
-        // The send fails only when the runtime has stopped.
+        // The send fails only when the runtime stopped.
         let _ = inbound.send(Input::Matrix(MatrixInput::Connected)).await;
 
         let (tx, me) = (inbound.clone(), own.clone());
@@ -421,7 +422,7 @@ impl MatrixClient {
             .context("the homeserver refuses the access token")
     }
 
-    /// Looks up a room that the bot is joined to.
+    /// Looks up a room that the bot is a member of.
     fn joined_room(&self, room_id: &RoomId) -> anyhow::Result<Room> {
         let room = self
             .client
@@ -438,7 +439,7 @@ impl MatrixClient {
 /// Sends an input to the runtime, if there is one.
 async fn forward(inbound: &mpsc::Sender<Input>, input: Option<MatrixInput>) {
     if let Some(input) = input {
-        // The send fails only when the runtime has stopped. The input is then dropped.
+        // The send fails only when the runtime stopped. The input then goes nowhere.
         let _ = inbound.send(Input::Matrix(input)).await;
     }
 }
@@ -487,7 +488,7 @@ mod proofs {
     use super::*;
 
     /// The age rule: an event is current exactly when its time stamp is at most `MAX_AGE`
-    /// before or after the clock. For each pair of 64-bit values; no overflow.
+    /// before or after the clock. For each pair of 64-bit values, with no overflow.
     #[kani::proof]
     fn the_age_rule_is_the_distance_to_the_clock_on_both_sides() {
         let (now_ms, event_ms): (u64, u64) = (kani::any(), kani::any());
