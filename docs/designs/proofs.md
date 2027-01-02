@@ -1,7 +1,7 @@
 # Proofs of the router, the socket limits and the Matrix rules (T15)
 
 * **Author:** Vetkat, drafted by Claude
-* **Status:** Accepted. The work is built. Open Question 1 is for the maintainer.
+* **Status:** Accepted. The work is built. No question is open.
 * **Date:** 2027-01-01
 
 --------------------------------------------------------------------------------
@@ -86,7 +86,11 @@ design does three things that the plan does not say:
 
 On 2027-01-01 the maintainer asked to reword the proof section of `CLAUDE.md`, and asked
 whether Verus can be used on the router. The trial under Alternative A answers the second. The
-question above is still open.
+question above was still open then.
+
+On 2027-01-02 the maintainer answered the question: yes, and Alternative A is done. Verus now
+proves the rules about the map of connections, in the crate `hera-conn`. See
+[verus-connections.md](verus-connections.md).
 
 ## Critical User Journeys (CUJs)
 
