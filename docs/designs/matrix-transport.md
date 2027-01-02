@@ -452,7 +452,9 @@ The runtime calls `run_sync` once. `run_sync` does these steps:
    at `warn` with the room and the event id. It sends no input.
 4. Run the sync loop of the SDK. The SDK calls a function, the callback, after each sync. The
    handlers run while the SDK processes a sync, so the inputs of a sync come before the callback
-   of that sync. The callback first calls `link_input` with the result of the sync and sends the
+   of that sync.
+
+   The callback first calls `link_input` with the result of the sync and sends the
    input, if there is one. After the first sync that works, it logs the ids of the joined rooms
    once, at `info`. So an operator can see that a room is missing from the list. Then, if the
    sync failed, it does one of two things:

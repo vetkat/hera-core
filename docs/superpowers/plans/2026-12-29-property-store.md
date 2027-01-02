@@ -1,7 +1,7 @@
 # The property store (T9): implementation plan
 
 This plan belongs to the design [`property-store.md`](../../designs/property-store.md), which has the reasons.
-The work of this plan is done; the file is the record of what was planned.
+The work of this plan is complete. This file records the plan.
 
 The lint rules of the workspace deny `unwrap`, `expect`, `panic!`, `todo!` and `unimplemented!`
 in all code, tests included. The test module of `store.rs` carries `#[allow(clippy::unwrap_used)]`,
@@ -14,8 +14,9 @@ Work in these phases. Each ends with a build that passes and a commit.
 1. Files 1 to 4 and file 6 with `pub mod traits;` only. Check: `cargo build --all`.
 2. In file 5: `MemStore` as a struct with no trait implementation, and the shared test cases for
    `MemStore`. Add `pub mod store;` to file 6. The tests do not compile, because `MemStore` does
-   not implement the trait. That is the expected failure. Then implement the trait for `MemStore`.
-   The tests pass.
+   not implement the trait. That is the expected failure.
+
+   Then implement the trait for `MemStore`. The tests pass.
 3. In file 5: `SqliteStore` with its two constructors and no trait implementation, the shared
    cases for `SqliteStore`, the reopen test and the randomized comparison. Expected failure as in
    phase 2. Then implement the trait. The tests pass.
@@ -165,7 +166,7 @@ implementations`.
   * Under "Task 9": this design replaces the code of the task, because of the `LIKE` query and the
     unsorted result. Link to this file.
   * Under "Task 11": the constraint from "Version of SQLite shared with the Matrix client".
-  * Under "Task 12": remove `<plugin_id>.` from each key that `keys` returns; send a failure
+  * Under "Task 12": remove `<plugin_id>.` from each key that `keys` returns. Send a failure
     response when a `keys` response is larger than a frame; turn each store error into a failure
     response and a log line.
   * Under "Task 16": the extra step of the manual test, from "Persistence is not tested on a real
@@ -175,7 +176,7 @@ implementations`.
 
 * **Type / Scope**: Root README.
 * **Proposed Changes**: Three sentences become false. System Overview: remove the property store
-  from the list of parts that are not written. Global Invariants: the router performs no I/O;
+  from the list of parts that are not written. Global Invariants: the router performs no I/O.
   the property store is the one part of `crates/` that does. Global Side Effects: `SqliteStore`
   reads and writes one SQLite file, and nothing opens it until T12.
 

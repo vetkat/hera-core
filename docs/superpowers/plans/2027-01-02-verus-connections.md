@@ -6,14 +6,16 @@ This plan belongs to the design
 ## Target files
 
 1. `crates/hera-conn/Cargo.toml`, `crates/hera-conn/src/lib.rs`, `crates/hera-conn/README.md`
-   (new): the types `ConnId`, `CommandReg` and `Connection`, the specifications `has_id`,
-   `ids_apart` and `in_use`, and the functions `connect`, `disconnect`, `claim`, `forget` and
-   the private `plugin_id_in_use`, in one `verus!` block.
+   (new), with one `verus!` block that holds:
+   * the types `ConnId`, `CommandReg` and `Connection`
+   * the specifications `has_id`, `ids_apart` and `in_use`
+   * the functions `connect`, `disconnect`, `claim`, `forget` and the private
+     `plugin_id_in_use`
 2. `Cargo.toml`: the new member, and `cfg(verus_only)` in the list of known flags.
 3. `crates/hera-core/Cargo.toml`: the dependency on `hera-conn`.
 4. `crates/hera-core/src/state.rs`: export the three types from `hera-conn`.
-5. `crates/hera-core/src/router.rs`: `decide` calls `connect` and `disconnect`;
-   `decide_hello` calls `claim`; `forget_closed` collects the ids and calls `forget`. The local
+5. `crates/hera-core/src/router.rs`: `decide` calls `connect` and `disconnect`.
+   `decide_hello` calls `claim`. `forget_closed` collects the ids and calls `forget`. The local
    `plugin_id_in_use` goes away.
 6. `.github/workflows/verify.yml`: the job `verus`.
 7. `docs/verification.md`, `docs/formal-methods-explained.md`, `CLAUDE.md` (the line on
@@ -42,8 +44,8 @@ This plan belongs to the design
 | The new connection has a plugin id. | `connect` |
 | Nothing is removed. | `disconnect` |
 
-Three more were run on the first form of the trial: an insert with no check, no `remove` in
-the loop of `forget`, and a search that sets its result to false.
+The author ran three more on the first form of the trial. They were an insert with no check,
+no `remove` in the loop of `forget`, and a search that sets its result to false.
 
 ## Verification plan
 

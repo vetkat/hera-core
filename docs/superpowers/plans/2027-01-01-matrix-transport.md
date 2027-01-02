@@ -1,7 +1,7 @@
 # The Matrix transport (T11): implementation plan
 
 This plan belongs to the design [`matrix-transport.md`](../../designs/matrix-transport.md), which has the reasons.
-The work of this plan is done; the file is the record of what was planned.
+The work of this plan is complete. This file records the plan.
 
 The lint rules of the workspace deny `unwrap`, `expect`, `panic!`, `todo!` and `unimplemented!`.
 Each new test module carries `#[allow(clippy::unwrap_used)]`. `lib.rs` has
@@ -9,13 +9,13 @@ Each new test module carries `#[allow(clippy::unwrap_used)]`. `lib.rs` has
 
 Work in these phases. Phases 1 to 6 and 8 each end with a build that passes and a commit. In
 phases 3 to 5 only the tests use the new private functions and constants, so clippy reports dead
-code for those commits. That is expected, and it ends in phase 6. Do not add `pub` or an `allow`
+code for those commits. The plan expects that, and it ends in phase 6. Do not add `pub` or an `allow`
 for it. No file under `.github/` changes, and the crate gets no cargo feature.
 
-1. Files 1 to 3: the new versions. Check: `cargo test --all --all-features` passes; the tests of
+1. Files 1 to 3: the new versions. Check: `cargo test --all --all-features` passes. The tests of
    the property store are the check of the new `rusqlite`. The job `kani` of the pull request
-   must stay green with the new lock file. If it does not, stop and leave a note: the workflow
-   files are not to be changed in a task.
+   must stay green with the new lock file. If it does not, stop and leave a note: a task must
+   not change the workflow files.
 2. File 4: the trait, and the fake cases with a fake whose `send` records nothing, whose
    `members` gives an empty list, and whose setters do nothing. All three fake cases fail. Then
    write the fake.
@@ -64,24 +64,31 @@ The title of the pull request is `feat(core): Matrix transport on matrix-sdk`.
 **Fake cases** (`#[tokio::test]`):
 
 1. Two `send` calls: `sent()` gives the two actions in order.
-2. `members` of a room that the test set gives its list; of another room, an empty list.
+2. `members` of a room that the test set gives its list. Of another room, an empty list.
 3. While the fake is set to fail, `send` and `members` return an error and `sent()` stays empty.
    After `set_failing(false)`, one `send` succeeds and `sent()` holds that one action.
 
 ### 5. `crates/hera-core/src/matrix.rs` (Create)
 
 * **Scope**: the transport.
-* **Proposed Changes**: in this order: the constants `MAX_AGE`, `SEND_TIMEOUT` (30 seconds) and
-  `SYNC_RETRY` (5 seconds); `is_current` and the three inbound functions; `link_input`;
-  `Outgoing` and `outgoing`; `MatrixConfig`; `MatrixClient`; the tests.
+* **Proposed Changes**: in this order:
+  1. the constants `MAX_AGE`, `SEND_TIMEOUT` (30 seconds) and `SYNC_RETRY` (5 seconds)
+  2. `is_current` and the three inbound functions
+  3. `link_input`
+  4. `Outgoing` and `outgoing`
+  5. `MatrixConfig`
+  6. `MatrixClient`
+  7. the tests
 
 The tests build an event of the SDK from JSON with `serde_json::from_value`, so they need no
-homeserver. The id of the bot in the tests is `@hera:hs`, the other sender is `@a:hs`, the room
-is `!r:hs`, the event is `$e1:hs` and a target event is `$t1:hs`. Each event has the time stamp
+homeserver. The id of the bot in the tests is `@hera:hs`, and the other sender is `@a:hs`. The
+room is `!r:hs`, the event is `$e1:hs` and a target event is `$t1:hs`. Each event has the time stamp
 `1_000_000`, and `now_ms` is `1_000_000` unless the case says another value. A message fixture
-has the fields `type`, `event_id`, `sender`, `origin_server_ts` and `content`. The lint rules
-deny `panic!` in tests too, so a test takes a value out of an enum with `assert!(matches!(…))`,
-as `router.rs` does, or with a helper of the test module that gives an `Option`.
+has the fields `type`, `event_id`, `sender`, `origin_server_ts` and `content`.
+
+The lint rules deny `panic!` in tests too. So a test takes a value out of an enum with
+`assert!(matches!(…))`, as `router.rs` does, or with a helper of the test module that gives an
+`Option`.
 
 **Inbound cases** (plain `#[test]`):
 
@@ -90,7 +97,7 @@ as `router.rs` does, or with a helper of the test module that gives an `Option`.
 2. A text message with an HTML body in a thread gives both fields.
 3. A text message from `@hera:hs` gives `None`.
 4. A message of type `m.notice`, and one of type `m.image`, give `None`.
-5. A message with the relation `m.replace` gives `None`. The fixture has `m.new_content` too;
+5. A message with the relation `m.replace` gives `None`. The fixture has `m.new_content` too.
    the SDK refuses an edit without it.
 6. A reaction gives `Reaction` with the target and the key. One from the bot gives `None`.
 7. A redaction with the target at the top of the event gives `Redaction`. One with the target in
@@ -115,14 +122,14 @@ refuses to read it, the branch has no case, and a comment in the code says so.
 3. Up and worked, and down and failed, give `None`.
 
 **Outbound cases** (plain `#[test]`). Cases 1 to 4 compare the whole JSON of the content with
-the expected JSON, so a field that the design does not name, such as a mention, fails the case.
+the expected JSON. So a field that the design does not name, such as a mention, fails the case.
 
 1. `Message` gives `{"msgtype":"m.text","body":…}`.
 2. `MessageFormatted` gives the plain body, the format `org.matrix.custom.html` and the HTML
    body.
 3. `Reply` gives the body and `m.relates_to` with `m.in_reply_to` and the event id.
 4. `React` gives `m.relates_to` with `rel_type` `m.annotation`, the event id and the key.
-5. `Redact` gives `Outgoing::Redaction` with the target and `Some(reason)`; without a reason,
+5. `Redact` gives `Outgoing::Redaction` with the target and `Some(reason)`. Without a reason,
    `None`.
 6. Each of the five actions with the room `room` gives an error (`is_err()`). `Reply`, `React`
    and `Redact` with the room `!r:hs` and the event `event` give an error.
@@ -142,13 +149,20 @@ the expected JSON, so a field that the design does not name, such as a mention, 
 
 * **Scope**: all sections.
 * **Proposed Changes**: the Overview names `matrix.rs`, links this design in its list of
-  designs, and says that only the runtime is not in the directory yet. Interface gets `MatrixTransport`, `MatrixConfig`, `MatrixClient` and
-  `FakeMatrix`. Invariants gets the rules of the sections "Inbound: from an event to an input",
-  "The state of the link" and "Outbound: from an action to a request", and that `matrix.rs` is
-  the only file that names a type of the SDK. Its paragraph "Known limits" gets: a message that
-  is decrypted late, a command during a long stop or network fault, the quoted text of a reply,
-  and a reply in a thread. Side Effects gets the network, the clock and the store directory. Verification says
-  which functions no test runs.
+  designs, and says that only the runtime is not in the directory yet. Interface gets
+  `MatrixTransport`, `MatrixConfig`, `MatrixClient` and `FakeMatrix`.
+
+  Invariants gets the rules of the sections "Inbound: from an event to an input", "The state
+  of the link" and "Outbound: from an action to a request". It also gets the rule that
+  `matrix.rs` is the only file that names a type of the SDK. Its paragraph "Known limits" gets
+  four items:
+  * a message that the bot decrypts late
+  * a command during a long stop or network fault
+  * the quoted text of a reply
+  * a reply in a thread
+
+  Side Effects gets the network, the clock and the store directory. Verification says which
+  functions no test runs.
 
 ### 8. `crates/hera-core/README.md` (Modify)
 
@@ -170,8 +184,8 @@ the expected JSON, so a field that the design does not name, such as a mention, 
 ### 11. `CHANGELOG.md` (Modify)
 
 * **Scope**: Unreleased, Added.
-* **Proposed Changes**: the Matrix transport, with the rules that an operator sees: the bot
-  ignores its own events, events that are not current, edits, and all that is not plain text; it
+* **Proposed Changes**: the Matrix transport, with the rules that an operator sees. The bot
+  ignores its own events, events that are not current, edits, and all that is not plain text. It
   uses an access token and a device id from the configuration, and never the password.
 
 ### 12. `ROADMAP.md` (Modify)

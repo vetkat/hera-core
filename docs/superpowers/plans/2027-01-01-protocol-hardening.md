@@ -1,12 +1,12 @@
 # The protocol hardening (#23, #24, #31, #32): implementation plan
 
 This plan belongs to the design [`protocol-hardening.md`](../../designs/protocol-hardening.md), which has the reasons.
-The work of this plan is done; the file is the record of what was planned.
+The work of this plan is complete. This file records the plan.
 
-The lint rules deny `unwrap`, `expect`, `panic!`, `todo!` and `unimplemented!`; test modules
-allow `unwrap` only. Each case that tests a fix is written first and seen to fail. A case that
-fixes what the code does already (router case 4 before R6 changes the text, socket case 2) is
-marked as such. Each pull request updates the README of its directory, `CHANGELOG.md`, and the
+The lint rules deny `unwrap`, `expect`, `panic!`, `todo!` and `unimplemented!`. Test modules
+allow `unwrap` only. The author writes each case that tests a fix first and sees it fail. A
+case that fixes what the code does already (router case 4 before R6 changes the text, socket
+case 2) has a mark that says so. Each pull request updates the README of its directory, `CHANGELOG.md`, and the
 Known limits list.
 
 ## Target Files to Create/Modify
@@ -21,7 +21,7 @@ Known limits list.
 
 1. Connection 1 is authenticated as `ping`. A correct `hello` with `ping` on connection 2 gives
    `CloseConnection(2)` only. The state has connection 1 only, as it was. After
-   `PluginDisconnected(1)`, a correct `hello` with `ping` on a new connection is accepted.
+   `PluginDisconnected(1)`, the router accepts a correct `hello` with `ping` on a new connection.
 2. A `hello` with a wrong token gives `CloseConnection`, and the connection is no longer in the
    state. The same for a first request that is not `hello`.
 3. After case 2, a correct `hello` for the same connection gives no action, and the state has no
@@ -31,7 +31,7 @@ Known limits list.
 4. A second `hello` on an authenticated connection gives the failure response
    `already authenticated`, and the connection stays authenticated.
 5. With `rooms` = {`!r:hs`}: a message, a reaction and a redaction in `!other:hs` give no
-   action, also when a plugin is subscribed and has a command that fits. The same events in
+   action, also when a plugin subscribes and has a command that fits. The same events in
    `!r:hs` give their actions.
 6. With `rooms` = {`!r:hs`}: each of `message`, `message_formatted`, `reply`, `react`, `redact`
    and `members` for `!other:hs` gives one failure response with `room not allowed`, and no
@@ -42,15 +42,15 @@ Known limits list.
    old error for wrong parameters, not `room not allowed`.
 
 Three tests that exist change. `hello_with_bad_token_closes` and
-`hello_rejects_a_plugin_id_with_a_dot` read the connection after the close; they now assert
+`hello_rejects_a_plugin_id_with_a_dot` read the connection after the close. They now assert
 that it is not in the state. The state helper of the tests gets the room `!r:hs`.
-`rooms_query_answers_from_state` sets its own two rooms and expects those two; it clears the
+`rooms_query_answers_from_state` sets its own two rooms and expects those two. It clears the
 list first.
 
 ### 2. `crates/hera-proto/src/frame.rs`, `message.rs`, and their users (Modify), pull request 2
 
 * **Scope**: `encode_frame`, `frame_bounds`, `FrameError`, `encode_response`, `encode_event`,
-  the Kani harnesses; `reply` and `event_to` of `router.rs`; `FrameReader` of `socket.rs`.
+  the Kani harnesses. `reply` and `event_to` of `router.rs`. `FrameReader` of `socket.rs`.
 * **Proposed Changes**: C1 to C6.
 
 **Codec cases:**
@@ -68,12 +68,14 @@ list first.
 6. In the router: the response to an unknown request is its name and 52 more bytes. A name of
    `MAX_FRAME` - 52 bytes gives the response `unknown request`. A name of one byte more gives
    one failure response `response too large` to the same connection, with the first 64
-   characters of the name as `did`, and no `CloseConnection`; byte 64 of that name is inside a
+   characters of the name as `did`, and no `CloseConnection`.
+
+   Byte 64 of that name is inside a
    character of two bytes. A `MESSAGE` event that is too large gives no action. In the reader
    of the socket: 8 digits give `Frame(Oversize)`.
 
 The test `reader_refuses_digits_without_a_payload` of `socket.rs` goes, with `MAX_PREFIX` and
-`NoFrame`. `connection_ends_for_bytes_that_are_not_a_frame` uses `MAX_PREFIX` for its input; it
+`NoFrame`. `connection_ends_for_bytes_that_are_not_a_frame` uses `MAX_PREFIX` for its input. It
 gets 8 digits and keeps its result. Each caller of `encode_frame` in the tests of `socket.rs`
 and `frame.rs` follows the new `Result`.
 
@@ -93,9 +95,9 @@ and `frame.rs` follows the new `Result`.
    runtime gets no request. The same frame given one byte at a time: the same result. A first
    frame with a payload of 4096 bytes gives its request, in one write and one byte at a time.
 5. After a first request, a frame with a payload of 5000 bytes gives its request.
-6. 65 connections are offered with no wait between them. The runtime gets `PluginConnected` 64
-   times, and one client reads the end of its stream. After one of the 64 ends, a new
-   connection is accepted.
+6. 65 clients connect with no wait between them. The runtime gets `PluginConnected` 64 times,
+   and one client reads the end of its stream. After one of the 64 ends, the socket accepts a
+   new connection.
 
 The test `connection_ends_when_a_write_takes_too_long` sends a `hello` first, so its end does
 not depend on `HELLO_TIMEOUT`, which has the same value as `WRITE_TIMEOUT`.
@@ -103,8 +105,8 @@ not depend on `HELLO_TIMEOUT`, which has the same value as `WRITE_TIMEOUT`.
 ### 4. The documents
 
 * **Scope**: the Invariants and Known limits of `crates/hera-core/src/README.md` and
-  `crates/hera-proto/src/README.md`; Unreleased in `CHANGELOG.md`; `docs/verification.md`;
-  `docs/designs/plugin-socket.md`; `docs/superpowers/plans/2026-06-26-hera-core.md`; the doc
+  `crates/hera-proto/src/README.md`. Unreleased in `CHANGELOG.md`. `docs/verification.md`.
+  `docs/designs/plugin-socket.md`. `docs/superpowers/plans/2026-06-26-hera-core.md`. The doc
   comment of `SocketServer`.
 * **Proposed Changes**: each pull request removes the limits that it fixes, states the new
   rules under Invariants, and adds its entries to `CHANGELOG.md` (see "The contract"). The
@@ -120,14 +122,14 @@ not depend on `HELLO_TIMEOUT`, which has the same value as `WRITE_TIMEOUT`.
 * **Unit Tests**: `cargo test --all --all-features`
 * **Check of the tests**: once for each pull request, by hand, each change undone with a second
   edit before the next. Commit first.
-  * Router: remove the step of R2 (case 2 must fail); accept a `hello` for an unknown connection
+  * Router: remove the step of R2 (case 2 must fail). Accept a `hello` for an unknown connection
     (case 3); accept a second connection with the same id (case 1); remove
     the room check from `decide_matrix` (case 5); remove it from the requests (case 6); read a
     command with an empty prefix (case 7).
-  * Codec: remove the digit limit (case 3); remove the check of `{` from `encode_frame`
+  * Codec: remove the digit limit (case 3). Remove the check of `{` from `encode_frame`
     (case 1); remove its check of the size (case 2); accept the size 0 (case 4); close on a
     response that is too large (case 6).
-  * Socket: remove the time limit (case 1); start the time again at each read (case 3); apply
+  * Socket: remove the time limit (case 1). Start the time again at each read (case 3). Apply
     the size limit to each frame (case 5); remove the size limit (case 4); remove the
     connection limit (case 6).
 * **Static Analysis & Linting**: `cargo fmt --all -- --check`,
