@@ -72,7 +72,8 @@ see it pass, commit. A test module has
     clock: the first try has no wait; the waits are 1, 2 and 4 seconds after three refusals;
     a core that never answers costs 15 seconds for each try; a connection that lasted less
     than 60 seconds counts as a failure; one that lasted 60 seconds sets the count to zero;
-    a cancelled call keeps the count; `reconnect` closes the old stream before the source
+    a cancelled call keeps the count; a `reconnect` with no time of a good hello has no
+    wait; a refused try and then a good one cost 1 second; `reconnect` closes the old stream before the source
     gives a new one.
 12. **The real core.** `sdk_tests.rs`, with the rows of the test table of the design.
 13. **Mutation checks.** Commit first. For each rule, one wrong version of the code must make

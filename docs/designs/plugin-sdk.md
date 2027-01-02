@@ -1,7 +1,7 @@
 # `hera-rs`: the plugin SDK for Rust
 
 * **Author:** Vetkat, drafted by Claude
-* **Status:** In Review
+* **Status:** Accepted. Five EGM rounds; the last one found no Blocker and no Major.
 * **Date:** 2027-01-02
 
 --------------------------------------------------------------------------------
@@ -410,7 +410,7 @@ the order wrong.
 
 The core frees a plugin id when its loop handles the end of the old connection. The new hello
 comes on another connection and can arrive first. The first try of `reconnect` is then
-refused, and the second try, 1 second later, succeeds.
+refused, and the next try, after the wait of step 2, succeeds.
 
 In the loop of the crate text, the first client comes from `connect`, so the `Connector` has
 no time of a good hello for it. If that first connection ends soon, the first `reconnect` has
@@ -455,7 +455,7 @@ loop {
 | --- | --- | --- |
 | `Io(std::io::Error)` | A read or a write failed. | No |
 | `Closed` | The core closed the connection. | No |
-| `Refused` | The connection ended with no response to the hello. | No client exists |
+| `Refused` | The connection ended before a complete response to the hello arrived. | No client exists |
 | `Protocol(String)` | The core sent bytes that are not a frame, a response or an event, or a response to another request. | No |
 | `Overrun` | The events in the queue hold more than `MAX_PENDING_BYTES`. | No |
 | `Unusable` | An earlier call failed on the connection or was cancelled. | No |
