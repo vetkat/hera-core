@@ -51,6 +51,9 @@ pub mod matrix;
 pub mod router;
 /// The runtime: the loop that calls the router and performs its actions.
 pub mod runtime;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod sdk_tests;
 /// The plugin socket: the TCP server that plugins connect to.
 pub mod socket;
 /// The state of the router.
