@@ -27,6 +27,8 @@ when the `ping` plugin answers `!ping` with `pong` in a real Matrix room.
 - [ ] T14: `hera-plugin-ping` and the test of the full loop ([#8](https://github.com/vetkat/hera-core/issues/8))
 - [x] T15: machine-checked proofs of property namespacing, admin gating, the first-frame rule
   and two rules of the transport, with a test over every reachable state of the router
+- [x] Verus proofs of the steps on the map of connections, in the crate `hera-conn`
+  ([#45](https://github.com/vetkat/hera-core/issues/45))
 - [ ] T16: the deploy manifests and the E2EE first-run runbook ([#10](https://github.com/vetkat/hera-core/issues/10))
 
 Open questions for this release:
@@ -46,8 +48,9 @@ when the wire protocol is ready for that promise.
 These are out of scope for 0.1.0, as the plan says.
 
 - Scoping of the bot to a Matrix space.
-- Verus proofs of the router rules about the connections, for any number of connections. A trial
-  proved one rule; see Alternative A in [the proof design](docs/designs/proofs.md).
+- A type for the map of connections that the router can change only through the functions with
+  a Verus proof. See Future Improvements in
+  [the design](docs/designs/verus-connections.md).
 - Calls from one plugin to another.
 - Plugin SDKs for languages other than Rust.
 - Plugins other than `ping`.

@@ -1,0 +1,17 @@
+[package]
+name = "hera-conn"
+version.workspace = true
+edition.workspace = true
+# Verus pins its own Rust toolchain, which can be one version behind the workspace.
+rust-version = "1.100"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+vstd = "=0.0.0-2026-12-27-0304"
+
+[package.metadata.verus]
+verify = true
+
+[lints]
+workspace = true

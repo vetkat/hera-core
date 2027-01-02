@@ -133,9 +133,10 @@ different work, and a project can use both.
 - A test checks that the router uses those functions. The test
   `the_safety_rules_hold_in_every_reachable_state` runs `decide` in each state that a fixed list
   of inputs can reach, and checks ten rules after each step. It is a test, not a proof.
-- Verus is not in use yet. A trial on 2027-01-01 proved one rule of the router on a `BTreeMap`,
-  for any number of connections: a connection that the router asks to close is forgotten. Verus
-  for the rules about the connections is planned, with a design of its own.
+- The steps on the router's map of connections use Verus. The crate `hera-conn` has four
+  functions: connect, disconnect, claim a plugin id, and forget closed connections. Verus proves
+  for any number of connections that each one changes only the connections that it names, and
+  that no two connections get the same plugin id. Kani gave no result on these rules.
 
 [`verification.md`](verification.md) has the list of each rule and how it is checked.
 

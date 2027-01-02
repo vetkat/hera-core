@@ -79,6 +79,32 @@ The longest takes about 63 seconds; the others take at most 3 seconds (Kani 0.69
 What the namespace proofs do not show: a plugin names its own id in `hello`, and all plugins
 share one token. The namespaces of two ids are apart; a process is not held to one id.
 
+### `hera-conn` connection steps — Verus
+
+The router changes its map of connections only through four functions of the crate `hera-conn`.
+Verus proves each one for any number of connections and for plugin ids of any length.
+[The design](designs/verus-connections.md) has the reasons.
+
+| Function | What Verus proves |
+| --- | --- |
+| `connect` | The map has the new connection, with no plugin id and not authenticated. No other connection changes. |
+| `disconnect` | The map does not have the connection. No other connection changes. |
+| `claim` | The result is true exactly when the connection exists, has no plugin id, and no other connection has the id that it asks for. On true it is authenticated with that id and keeps its subscriptions and commands. On false nothing changes. No other connection changes. |
+| `forget` | Each id that it gets is gone. Each other connection stays and does not change. |
+
+Each function also keeps this property: no two connections have the same plugin id.
+
+Verus reports "15 verified, 0 errors" in about 40 seconds (Verus 0.2026.12.27, 2027-01-02).
+Twelve changes that break a rule each made Verus report an error.
+
+What Verus does not prove:
+
+- The router is outside the proof. That `decide` calls these functions with the right
+  connection, and changes the map in no other way, is checked by the state walk and by review.
+- The specifications of `BTreeMap` and `String` in `vstd`, the library of Verus, are taken as
+  true.
+- Verus reads the standard library of Rust 1.100.1. The daemon is built with Rust 1.101.
+
 ### `hera-core`: rules checked by tests, not proofs
 
 A proof of a small function does not show that the router uses it. Tests do.
@@ -142,9 +168,19 @@ cargo kani -p hera-proto -p hera-core
 cargo kani -p hera-proto --harness encode_then_bounds_roundtrips
 ```
 
+For the Verus proofs, get the release that `verify.yml` names (`VERUS_VERSION`) from
+<https://github.com/verus-lang/verus/releases>, unpack it, and put its folder on your `PATH`.
+Install the Rust toolchain that the release needs, with the components `rustc-dev` and
+`llvm-tools`. Then:
+
+```sh
+cargo verus verify -p hera-conn
+```
+
 CI runs the proofs in [`.github/workflows/verify.yml`](../.github/workflows/verify.yml), on each
 push and each pull request. The job fails when fewer harnesses verify than it expects, and it has
-a time limit of 30 minutes.
+a time limit of 30 minutes. The job `verus` in the same file runs the Verus proofs. Both jobs
+are required checks: a pull request cannot merge while one is red.
 
 The proofs run in an image with Kani in it, `ghcr.io/vetkat/hera-core/kani-ci:<version>`, built
 from [`Dockerfile.kani`](../Dockerfile.kani). So a run does not install Kani. The `ensure-image`
@@ -161,9 +197,7 @@ runs on this repository.
 - **Router (`hera-core`)**: done in T15, in another way than planned. The plan was Verus, or
   Kani harnesses over `decide`. Kani did not finish on parts of `decide`, so Kani proves the
   core functions and the state walk checks `decide`. See [the design](designs/proofs.md).
-- **Verus for the rules about the connections**: next. A trial on 2027-01-01 (Verus
-  0.2026.12.27, Rust 1.100.1) proved "a connection that the router asks to close is forgotten"
-  on a `BTreeMap`, for any number of connections, in under one second. Open: the proof of "at
-  most one connection has a given plugin id", the build inside the crate, and a CI job. It
-  gets a design of its own.
+- **Verus for the rules about the connections**: done, in the crate `hera-conn`. See
+  [the design](designs/verus-connections.md). Next: a type that lets the router change the map
+  only through the proved functions, and the four Kani proofs with a bound on length.
 - **Faster CI**: done. The `kani` job runs the proofs in an image that holds Kani.
