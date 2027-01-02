@@ -300,10 +300,15 @@ fn str_param(req: &Request, i: usize) -> Option<&str> {
     req.params.get(i).and_then(Value::as_str)
 }
 
-/// The Matrix effect of an outbound request, plus the `ok` response to the plugin.
+/// The Matrix effect of an outbound request. The caller sends the response: the router does
+/// not know if the caller can take the action now.
 fn send(state: &RouterState, id: u64, did: &str, action: MatrixAction) -> Vec<Action> {
     let room = room_of(&action).to_owned();
-    let actions = vec![Action::Matrix(action), reply(id, Response::ok(did))];
+    let actions = vec![Action::Send {
+        conn: id,
+        did: did.to_owned(),
+        action,
+    }];
     in_allowed_room(state, id, did, &room, actions)
 }
 
@@ -940,6 +945,14 @@ mod tests {
         }
     }
 
+    /// The Matrix action of a send that a plugin asked for.
+    fn send_of(action: &Action) -> Option<&MatrixAction> {
+        match action {
+            Action::Send { action, .. } => Some(action),
+            _ => None,
+        }
+    }
+
     fn request(
         s: &mut RouterState,
         id: u64,
@@ -954,15 +967,16 @@ mod tests {
         let mut s = state_with_token("secret");
         authed(&mut s, 1);
         let a = request(&mut s, 1, "message", vec![json!("!r:hs"), json!("hi")]);
-        assert_eq!(a.len(), 2);
+        // The runtime sends the response: `ok` when the action is in its queue.
+        assert_eq!(a.len(), 1);
+        assert!(matches!(&a[0], Action::Send { conn: 1, did, .. } if did == "message"));
         assert_eq!(
-            a[0],
-            Action::Matrix(MatrixAction::Message {
+            send_of(&a[0]),
+            Some(&MatrixAction::Message {
                 room: "!r:hs".into(),
                 body: "hi".into()
             })
         );
-        assert_eq!(response(&a[1]), json!({"did": "message", "success": true}));
     }
 
     #[test]
@@ -976,8 +990,8 @@ mod tests {
             vec![json!("!r:hs"), json!("hi"), json!("<b>hi</b>")],
         );
         assert_eq!(
-            a[0],
-            Action::Matrix(MatrixAction::MessageFormatted {
+            send_of(&a[0]),
+            Some(&MatrixAction::MessageFormatted {
                 room: "!r:hs".into(),
                 plain: "hi".into(),
                 html: "<b>hi</b>".into()
@@ -990,8 +1004,8 @@ mod tests {
             vec![json!("!r:hs"), json!("$e"), json!("pong")],
         );
         assert_eq!(
-            a[0],
-            Action::Matrix(MatrixAction::Reply {
+            send_of(&a[0]),
+            Some(&MatrixAction::Reply {
                 room: "!r:hs".into(),
                 in_reply_to: "$e".into(),
                 body: "pong".into()
@@ -1004,8 +1018,8 @@ mod tests {
             vec![json!("!r:hs"), json!("$e"), json!("👍")],
         );
         assert_eq!(
-            a[0],
-            Action::Matrix(MatrixAction::React {
+            send_of(&a[0]),
+            Some(&MatrixAction::React {
                 room: "!r:hs".into(),
                 target: "$e".into(),
                 emoji: "👍".into()
@@ -1020,8 +1034,8 @@ mod tests {
         authed(&mut s, 1);
         let a = request(&mut s, 1, "redact", vec![json!("!r:hs"), json!("$e")]);
         assert_eq!(
-            a[0],
-            Action::Matrix(MatrixAction::Redact {
+            send_of(&a[0]),
+            Some(&MatrixAction::Redact {
                 room: "!r:hs".into(),
                 target: "$e".into(),
                 reason: None
@@ -1034,8 +1048,8 @@ mod tests {
             vec![json!("!r:hs"), json!("$e"), json!("spam")],
         );
         assert_eq!(
-            a[0],
-            Action::Matrix(MatrixAction::Redact {
+            send_of(&a[0]),
+            Some(&MatrixAction::Redact {
                 room: "!r:hs".into(),
                 target: "$e".into(),
                 reason: Some("spam".into())
@@ -1475,7 +1489,7 @@ mod tests {
             assert!(
                 matches!(
                     a.first(),
-                    Some(Action::Matrix(_) | Action::MembersQuery { .. })
+                    Some(Action::Send { .. } | Action::MembersQuery { .. })
                 ),
                 "{action}"
             );
@@ -1763,6 +1777,7 @@ mod tests {
                     | MatrixAction::React { room, .. }
                     | MatrixAction::Redact { room, .. },
                 ) => Some(room),
+                Action::Send { action, .. } => Some(&room_of(action).to_owned()),
                 Action::MembersQuery { room, .. } => Some(room),
                 _ => None,
             };

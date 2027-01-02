@@ -156,7 +156,10 @@ fn perform_on_socket(socket: &dyn PluginSocket, action: Action) {
     match action {
         Action::ToPlugin(conn, frame) => socket.send(conn, frame),
         Action::CloseConnection(conn) => socket.close(conn),
-        Action::Matrix(_) | Action::Property { .. } | Action::MembersQuery { .. } => {}
+        Action::Matrix(_)
+        | Action::Send { .. }
+        | Action::Property { .. }
+        | Action::MembersQuery { .. } => {}
     }
 }
 
@@ -211,6 +214,14 @@ async fn step(state: &mut RouterState, input: Input, effects: &Effects, queue: &
                         "the Matrix queue is full; the action is dropped"
                     );
                 }
+            }
+            Action::Send { conn, did, action } => {
+                // `ok` means that the action is in the queue, and not that it reached the room.
+                let response = match queue.try_send(Job::Send(action)) {
+                    Ok(()) => Response::ok(&did),
+                    Err(_) => Response::fail(&did, "busy"),
+                };
+                perform_on_socket(effects.socket.as_ref(), reply(conn, response));
             }
             Action::MembersQuery { conn, did, room } => {
                 let job = Job::Members { conn, did, room };
@@ -781,7 +792,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_full_queue_drops_a_send_and_answers_busy_to_members() {
+    async fn a_full_queue_answers_busy_to_a_send_and_to_members() {
         let mut bench = start_with(GatedMatrix::shut(), false);
         bench.join(1, "ping").await;
         assert_eq!(MATRIX_QUEUE, 64);
@@ -790,10 +801,13 @@ mod tests {
             let body = json!(number.to_string());
             bench.call(1, "message", vec![json!(ROOM), body]).await;
         }
-        let dropped = bench
-            .call(1, "message", vec![json!(ROOM), json!("dropped")])
+        let refused = bench
+            .call(1, "message", vec![json!(ROOM), json!("refused")])
             .await;
-        assert_eq!(dropped, json!({"did": "message", "success": true}));
+        assert_eq!(
+            refused,
+            json!({"did": "message", "success": false, "error": "busy"})
+        );
         assert_eq!(
             bench.call(1, "members", vec![json!(ROOM)]).await,
             json!({"did": "members", "success": false, "error": "busy", "room": ROOM})
