@@ -38,22 +38,26 @@ An entry describes a change that a plugin author or an operator of the bot can s
 - `hera-core`: the queries `rooms`, `is_admin`, `members` and `config`.
 - `hera-core`: the request `property` with `get`, `set`, `delete` and `keys`. The router puts
   each key under `<plugin_id>.`, so a plugin reaches only its own keys. A key must not be empty.
-  A string value is stored as it is, and any other JSON value as its JSON text.
+  The store gets a string value as it is, and any other JSON value as its JSON text.
 - `hera-core`: the property store, with a SQLite implementation and an in-memory one for tests.
   Listing keys by prefix compares byte for byte: `_`, `%` and
   letter case have no special meaning.
 - `hera-core`: the plugin socket server. It accepts TCP connections and reads frames.
-  A connection ends when the peer sends bytes that are not a frame with a request,
-  when the size of a frame has more than 7 digits, when the plugin does not take a frame
-  within 10 seconds, or when 256 frames wait for the plugin. A close by the core drops the frames
-  that still wait.
+  A connection ends in four cases:
+  - The peer sends bytes that are not a frame with a request.
+  - The size of a frame has more than 7 digits.
+  - The plugin does not take a frame within 10 seconds.
+  - 256 frames wait for the plugin.
+
+  A close by the core drops the frames that still wait.
 
 - `hera-core`: the Matrix transport, on `matrix-sdk` with end-to-end encryption.
-  The bot has no password: it uses a user id, a device id and an access token that the
-  operator gets with one manual login, and a passphrase for its store. It ignores its own
-  events, events whose time stamp differs more than 120 seconds from the clock, edits, and
-  messages that are not plain text (`m.text`). So it does not answer old commands after a long
-  stop ([design](docs/designs/matrix-transport.md)).
+  The bot has no password. It uses a user id, a device id and an access token that the
+  operator gets with one manual login. It also uses a passphrase for its store.
+
+  The transport ignores its own events, edits, and messages that are not plain text (`m.text`). It also ignores events whose
+  time stamp differs more than 120 seconds from the clock. So it does not answer old commands
+  after a long stop. See the [design](docs/designs/matrix-transport.md).
 
 ### Changed
 
@@ -61,25 +65,26 @@ An entry describes a change that a plugin author or an operator of the bot can s
   proves them. The build of the core now needs the crate `vstd` and five more crates of the
   Verus project. Nothing changes for a plugin.
 - The plugin socket turns on TCP keepalive for each plugin connection. When the machine or the
-  network of a plugin fails, the core ends the connection after about one minute, and the
+  network of a plugin fails, the core ends the connection after about one minute. Then the
   plugin id is free again. A plugin needs to do nothing for this.
-- The plugin socket has limits for a peer that has not made a request
+- The plugin socket has limits for a peer that made no request yet
   ([design](docs/designs/protocol-hardening.md)). A plugin must send its `hello` within
-  10 seconds after it connects, and the `hello` frame can have a payload of at most 4096 bytes.
+  10 seconds after it connects. The `hello` frame can have a payload of at most 4096 bytes.
   The core keeps at most 64 plugin connections and drops one more when it arrives.
 - `hera-proto`: `encode_frame` returns a `Result`. It refuses an empty text, a text that does
-  not start with `{` and a text of more than 1 MiB, so it builds no frame that the decoder
+  not start with `{` and a text of more than 1 MiB. So it builds no frame that the decoder
   refuses. `encode_response` and `encode_event` return the new error type `EncodeError`
   ([design](docs/designs/protocol-hardening.md)).
 - The framing refuses a size of more than 7 digits, also when the digits are zeros, and a size
-  of 0 (the new `FrameError::Empty`). A peer that sends only digits is refused at the eighth.
-- A response that would be larger than a frame is replaced by the error `response too large`,
-  and an event that would be larger is not sent. Before, the core closed the connection.
+  of 0 (the new `FrameError::Empty`). The core refuses a peer that sends only digits at the
+  eighth digit.
+- The error `response too large` replaces a response that would be larger than a frame, and
+  the core does not send an event that would be larger. Before, the core closed the connection.
 - The router handles nothing of a connection after it asked to close it. Before, a correct
   `hello` that came in the same packet as a refused one got a success response
   ([design](docs/designs/protocol-hardening.md)).
-- One connection for each plugin id. A `hello` with an id that another connection has is
-  refused, and the core closes the new connection. The first connection stays.
+- One connection for each plugin id. The core refuses a `hello` with an id that another
+  connection has, and it closes the new connection. The first connection stays.
 - A second `hello` on a connection gets the error `already authenticated`, not `unknown request`.
 - The list of rooms of the bot is an allow-list. A plugin gets no event of another room, and a
   request `message`, `message_formatted`, `reply`, `react`, `redact` or `members` for another

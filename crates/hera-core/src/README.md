@@ -14,19 +14,21 @@ The runtime performs the store actions of the router on it.
 
 `socket.rs` holds the plugin socket. `SocketServer` accepts TCP connections, gives each a number,
 turns the bytes of a plugin into `Input` values and sends them into a channel. `Writers` is the
-table of open connections; it implements the trait `PluginSocket` of `traits.rs`, which the
-runtime uses to send a frame to a plugin or to close a connection.
+table of open connections. It implements the trait `PluginSocket` of `traits.rs`. The runtime
+uses that trait to send a frame to a plugin or to close a connection.
 
 `matrix.rs` holds the Matrix transport. `MatrixClient` is one device of the Matrix account of the
 bot, on the crate `matrix-sdk`. It turns the events of Matrix into `Input` values and sends them
-into a channel, and it implements the trait `MatrixTransport` of `traits.rs`, which the runtime
-uses to send to a room and to look up the members of one. `FakeMatrix` in `traits.rs` is the
+into a channel. It implements the trait `MatrixTransport` of `traits.rs`. The runtime uses that
+trait to send to a room and to look up the members of one. `FakeMatrix` in `traits.rs` is the
 implementation for tests.
 
 `runtime.rs` holds the loop. `run` owns the router state: for each input it calls `decide` and
 performs each action. It waits for the property store. Sends to Matrix and member queries go
 into a queue of 64 entries, and one worker performs them in order, so the loop never waits for
-the homeserver. `config.rs` reads the configuration from environment variables. `main.rs` is
+the homeserver.
+
+`config.rs` reads the configuration from environment variables. `main.rs` is
 the binary `hera`: it builds the real parts and runs them until SIGINT, SIGTERM or the end of
 one part. No test runs `main.rs`.
 
@@ -91,7 +93,7 @@ The designs are in [docs/designs/runtime.md](../../../docs/designs/runtime.md),
   - `send(&self, action: MatrixAction) -> anyhow::Result<()>`
   - `members(&self, room: &str) -> anyhow::Result<Vec<String>>`
 - `pub struct FakeMatrix`, with `Default`. It implements `MatrixTransport`, for tests.
-  - `sent(&self) -> Vec<MatrixAction>`: the actions that were sent, in order.
+  - `sent(&self) -> Vec<MatrixAction>`: the actions that the fake got, in order.
   - `set_members(&self, room: &str, members: &[&str])`
   - `set_failing(&self, failing: bool)`: while set, `send` and `members` return an error.
 
@@ -152,7 +154,7 @@ and `DISCONNECT`.
 
 - `pub struct Effects { socket, matrix, store }`: the three effect traits, each in an `Arc`.
 - `pub async fn run(state: RouterState, inbound: mpsc::Receiver<Input>, effects: Effects)`. It
-  returns when `inbound` is closed and the Matrix worker has done what was in its queue. It
+  returns when the senders closed `inbound` and the Matrix worker did what was in its queue. It
   starts no task.
 
 ## Invariants
@@ -161,49 +163,53 @@ The router changes the map of connections only through `hera_conn::connect`, `di
 `claim` and `forget`, which have a Verus proof. Do not write to `state.connections` in another
 way.
 
-How each rule is checked, by a Kani proof, by the test over every reachable state of the router
-or by a unit test, is in [`docs/verification.md`](../../../docs/verification.md). When you change
-a rule here, keep its proof or its test, and add a new kind of `Input` to the list of inputs of
+[`docs/verification.md`](../../../docs/verification.md) names the check of each rule: a Kani
+proof, the test over every reachable state of the router, or a unit test. When you change a
+rule here, keep its proof or its test. Add a new kind of `Input` to the list of inputs of
 `the_safety_rules_hold_in_every_reachable_state`.
 
 - Before a correct `hello`, every other request closes the connection (`decide_request`).
 - When `decide` returns `CloseConnection` for a connection, that connection is no longer in the
-  state. A request for a connection that is not in the state gives no action. So nothing that a
-  connection sends is handled after the router asked for its close (`decide`, `decide_request`).
-- At most one connection has a given plugin id. A correct `hello` with an id that another
-  connection has is refused, and the new connection is closed: the first one stays
-  (`decide_hello`). The id is free again when its connection is gone from the state.
+  state. A request for a connection that is not in the state gives no action. So the router
+  handles nothing that a connection sends after the router asked for its close (`decide`,
+  `decide_request`).
+- At most one connection has a given plugin id. The router refuses a correct `hello` with an id
+  that another connection has, and it closes the new connection: the first one stays
+  (`decide_hello`). The id is free again when its connection left the state.
 - `hello` is valid once. On an authenticated connection it gets the failure response
   `already authenticated`, and the connection stays as it is.
 - `RouterState::rooms` is an allow-list of room ids. A message, a reaction or a redaction in
   another room gives no action (`decide_matrix`). A request `message`, `message_formatted`,
   `reply`, `react`, `redact` or `members` for another room gets the failure response
   `room not allowed` and has no other effect (`in_allowed_room`). An empty list allows no room.
-- With an empty `command_prefix`, no message is a command. `MESSAGE` events are still sent.
-- `hello` is refused, and the connection closed, when the configured token is empty, the token
-  differs, the plugin id is empty or the plugin id contains a dot (`decide_hello`). The dot rule
-  keeps the property keys of two plugins apart.
+- With an empty `command_prefix`, no message is a command. The router still sends `MESSAGE`
+  events.
+- The router refuses `hello`, and closes the connection, in four cases (`decide_hello`):
+  - The configured token is empty.
+  - The token differs.
+  - The plugin id is empty.
+  - The plugin id contains a dot. The dot rule keeps the property keys of two plugins apart.
 - A new connection starts unauthenticated. A disconnect removes the connection (`decide`).
 - Each property key or prefix in an `Action::Property` is `<plugin_id>.` followed by the text from
   the plugin. The plugin id comes from the connection, not from the request (`decide_property`).
 - `get`, `set` and `delete` need a key that is not empty. `keys` accepts an empty or absent
   prefix, which gives `<plugin_id>.` (`decide_property`).
-- A command with `admin_only` is never sent to a plugin when the sender is not in
+- A command with `admin_only` never goes to a plugin when the sender is not in
   `RouterState::admins`. One dispatch sends at most one `permission denied` message to the room
   (`dispatch_command`). This gate holds for `COMMAND` only: a subscriber to `MESSAGE` still gets
   the message.
-- A command with `rooms` is dispatched only in those rooms. The room check comes before the admin
-  check (`dispatch_command`).
+- The router dispatches a command with `rooms` only in those rooms. The room check comes before
+  the admin check (`dispatch_command`).
 - A command keyword is a string that is not empty (`decide_command_reg`).
 - `MESSAGE`, `REACTION` and `REDACTION` go only to authenticated connections that subscribed to
   that name (`subscribers`). `CONNECT` and `DISCONNECT` go to all authenticated connections
   (`broadcast`).
 - An outbound request with bad parameters gives a failure response and no Matrix action. This
   check comes before the room check.
-- A response that is larger than a frame is replaced by the failure response
-  `response too large`, with at most the first 64 characters of `did`. An event that is larger
-  than a frame is not sent to that plugin. Neither closes the connection. Any other response or
-  event that cannot be encoded closes it (`reply`, `event_to`).
+- The failure response `response too large` replaces a response that is larger than a frame,
+  with at most the first 64 characters of `did`. An event that is larger than a frame does not
+  go to that plugin. Neither closes the connection. Any other response or event that the codec
+  cannot encode closes it (`reply`, `event_to`).
 - `PropertyStore::keys(prefix)` returns each stored key that starts with `prefix`, compared byte
   for byte, and no other key. `_`, `%`, letter case and a zero byte have no special meaning. The
   keys are full keys, in ascending byte order. An empty prefix returns all keys. The shared test
@@ -212,61 +218,69 @@ a rule here, keep its proof or its test, and add a new kind of `Input` to the li
 - The store does not know about plugins. The router adds `<plugin_id>.` to each key.
 - For each connection the socket sends one `PluginConnected`, then each request in the order of
   the plugin, then one `PluginDisconnected`, and nothing after that. The connection is in the
-  table of `Writers` before `PluginConnected` is sent (`SocketServer::serve`).
-- Frames for one connection are written in the order of the `send` calls.
+  table of `Writers` before the socket sends `PluginConnected` (`SocketServer::serve`).
+- The socket writes the frames for one connection in the order of the `send` calls.
 - `send` and `close` never wait. A `send` to a connection that does not exist, and a `close` of
   one, do nothing.
-- The limits of one connection: the reader holds at most 7 + `MAX_FRAME` bytes and one read of
-  8 KiB; a size of more than 7 digits ends the connection (a rule of the codec); 256 frames can
-  wait for the plugin,
-  and one frame more closes the connection; the write of one frame has 10 seconds.
-- The limits for a peer that has not made a request: at most 64 connection tasks exist, and a
-  connection more is dropped when it arrives, with no word to the runtime; a connection ends
-  when it has given no complete request 10 seconds after its `PluginConnected`, and bytes that
-  arrive do not move that time; the payload of the first frame is at most 4096 bytes, however
-  the peer splits it. After the first request, a connection has no time limit and the size
-  limit is `MAX_FRAME`.
+- The limits of one connection:
+  - The reader holds at most 7 + `MAX_FRAME` bytes and one read of 8 KiB.
+  - A size of more than 7 digits ends the connection (a rule of the codec).
+  - 256 frames can wait for the plugin, and one frame more closes the connection.
+  - The write of one frame has 10 seconds.
+- The limits for a peer that made no request yet:
+  - At most 64 connection tasks exist. The socket drops one connection more when it arrives,
+    with no word to the runtime.
+  - A connection ends when it gave no complete request 10 seconds after its `PluginConnected`.
+    Bytes that arrive do not move that time.
+  - The payload of the first frame is at most 4096 bytes, for each way that the peer can split
+    it.
+
+  After the first request, a connection has no time limit and the size limit is `MAX_FRAME`.
 - A close by the core, from `close` or from a full queue, drops the frames in the queue and the
-  bytes that are read after it.
+  bytes that the socket reads after it.
 - Bytes that are not a frame, and a payload that is not a request, end the connection with no
   response.
 - The socket never logs bytes of a frame. The first frame of a plugin holds the token.
 - The bot has no password. `MatrixClient::connect` restores the session of one device from the
-  user id, the device id and the access token of the configuration, asks the homeserver whose
-  token it is, and fails when the answer names another user or device. It uses the recovery
-  key only when the device does not have the cross-signing keys.
-- An event of Matrix gives an input only when all of these hold: the bot did not send it; its
-  time stamp differs at most 120 seconds from the clock, before or after; and, for a message,
-  its type is `m.text` and it is not an edit (`message_input`, `reaction_input`,
-  `redaction_input`, `is_current`). The age rule is why the bot does not answer old commands
-  after a long stop.
+  user id, the device id and the access token of the configuration. It asks the homeserver
+  whose token it is, and fails when the answer names another user or device. It uses the
+  recovery key only when the device does not have the cross-signing keys.
+- An event of Matrix gives an input only when all of these hold (`message_input`,
+  `reaction_input`, `redaction_input`, `is_current`):
+  - The bot did not send it.
+  - Its time stamp differs at most 120 seconds from the clock, before or after.
+  - For a message: its type is `m.text` and it is not an edit.
+
+  Because of the age rule the bot does not answer old commands after a long stop.
 - The transport does not filter by room. It gives the events of every room that the account
-  is joined to, and the router filters with `RouterState::rooms`.
+  is a member of, and the router filters with `RouterState::rooms`.
 - `MatrixInput::Connected` comes once when `run_sync` starts and once for each change from a
   sync that failed to one that worked. `MatrixInput::Disconnected` comes once for each change
   the other way (`link_input`). The SDK tries a request three times before a sync counts as
   failed, so `Disconnected` can come minutes after the link went down.
-- `run_sync` returns only when the homeserver refuses the access token. Any other error of a
-  sync is logged, and the next sync starts after 5 seconds.
-- `send` and `members` refuse a room id or an event id that is not valid, and a room that the
-  bot is not joined to, before any request. Each has 30 seconds; after that the result of a
+- `run_sync` returns only when the homeserver refuses the access token. The client logs any
+  other error of a sync, and the next sync starts after 5 seconds.
+- `send` and `members` refuse a room id or an event id that is not valid, before any request.
+  They also refuse a room that the bot is not a member of. Each has 30 seconds. After that the result of a
   `send` is not known.
 - A reply carries the relation to its target and no quoted text (`outgoing`).
 - `matrix.rs` is the only file that names a type of the SDK.
-- Lints: `#![deny(missing_docs)]` in `lib.rs`; the workspace lints forbid `unsafe` and deny
+- Lints: `#![deny(missing_docs)]` in `lib.rs`. The workspace lints forbid `unsafe` and deny
   `unwrap`, `expect`, `panic!`, `todo!` and `unimplemented!`.
 
 Known limits. The code does not check these:
 
 - A plugin cannot connect again while the core still holds its old connection. When a plugin
-  process ends, the core sees the end of the connection at once. When the machine or the
-  network of the plugin fails, TCP keepalive ends the dead connection: the system probes a
-  connection after 30 seconds without traffic, and ends it after 3 probes, 10 seconds apart,
-  without an answer. So the plugin is locked out for about one minute. Keepalive does not see
-  a plugin process that is alive and does nothing, and it does not see a dead plugin behind a
-  proxy that answers the probes.
-- A `hello` that is refused because its plugin id is in use gets no response, as each refused
-  `hello`: the connection closes. The router cannot log; the runtime must report it.
+  process ends, the core sees the end of the connection at once.
+
+  When the machine or the network of the plugin fails, TCP keepalive ends the dead connection.
+  The system probes a
+  connection after 30 seconds without traffic. It ends the connection after 3 probes, 10
+  seconds apart, without an answer. So the plugin cannot connect for about one minute.
+  Keepalive does not see a plugin process that is alive and does nothing. It also does not see
+  a dead plugin behind a proxy that answers the probes.
+- A `hello` with a plugin id that is in use gets no response, as each `hello` that the router
+  refuses. The connection closes. The router cannot log, so the runtime must report it.
 - An entry of `RouterState::rooms` that is not a room id, such as an alias, matches no room, and
   the router cannot report it.
 - `RouterState::config` must hold no secrets, because each authenticated plugin can read every
@@ -282,32 +296,35 @@ Known limits. The code does not check these:
   time limit.
 - A message that the bot can decrypt only later gives no input, and neither does one that it
   cannot decrypt at all.
-- A command that a user sends while the bot is stopped, or while the network is down, for more
-  than 120 seconds gets no answer. The limit is the constant `MAX_AGE` in `matrix.rs`; the
-  configuration cannot change it. The rule compares with the clock of the machine of the bot,
-  so a clock that is wrong by more than 120 seconds makes the bot ignore every event.
+- A command gets no answer when a user sends it while the bot does not run, or while the
+  network is down, for more than 120 seconds. The limit is the constant `MAX_AGE` in
+  `matrix.rs`, and the configuration cannot change it. The rule compares with the clock of the
+  machine of the bot. So a clock that is wrong by more than 120 seconds makes the bot ignore
+  every event.
 - A reply of the bot shows no quoted text in a Matrix client that does not read the relation.
   A reply to a message in a thread does not go into the thread.
 - The bot has no way to change the store passphrase. The SDK encrypts the store with a random
-  key and keeps that key in each database file, wrapped with the passphrase; it has no call
+  key and keeps that key in each database file, wrapped with the passphrase. It has no call
   that wraps the key again. Today a new passphrase needs a new store directory and a new
-  manual login, which makes a new device; the recovery key gives that device the cross-signing
-  keys. A tool that wraps the key again, with the bot stopped, is an idea in
+  manual login, which makes a new device. The recovery key gives that device the cross-signing
+  keys. A tool that wraps the key again, while the bot does not run, is an idea in
   [ROADMAP.md](../../../ROADMAP.md).
-- The queue of a connection is bounded in frames, not in bytes. Accepted: the frames come from
-  the router, and the codec builds none larger than `MAX_FRAME` and its digits.
+- The queue of a connection has a limit in frames and none in bytes. We accept this: the
+  frames come from the router, and the codec builds none larger than `MAX_FRAME` and its
+  digits.
 - When the socket closes a connection whose queue is full, the router does not hear of it until
-  `PluginDisconnected`. Requests that were read before that close are still handled.
-- A connection ends at once after a close, except that a write in progress can take 10 seconds
-  and that the task can wait for the runtime to take requests. The last frames before a close can
-  be lost.
+  `PluginDisconnected`. The router still handles the requests that the socket read before that
+  close.
+- A connection ends at once after a close, with two exceptions. A write in progress can take
+  10 seconds. And the task can wait for the runtime to take requests. The last frames before
+  a close can get lost.
 - `SocketServer::run`, which joins the TCP listener to the accept loop and turns on keepalive,
   has no test: the tests use no real socket. The loop has tests. The keepalive settings were
   read back from a real socket by hand on 2027-01-01.
 
 - The runtime never prints an action, a property value or the router state in a log line: they
-  hold message text and the plugin token. For a `hello` that is refused, the log shows the
-  plugin id only when it is a valid id of at most 64 characters and is not the token.
+  hold message text and the plugin token. The log shows the plugin id of a refused `hello`
+  only in one case. The id is valid, has at most 64 characters and is not the token.
 - The loop waits for the property store and never for Matrix. A full Matrix queue (64 entries)
   gives the failure `busy` for a send of a plugin and for a `members` request. `ok` for a send
   means that it is in the queue.
@@ -322,19 +339,19 @@ Known limits. The code does not check these:
   memory.
 - `decide` changes the `RouterState` that the caller passes in: the connections, their
   authentication, their subscriptions and their commands.
-- Writes to plugin sockets, Matrix sends, property-store operations, member lookups and
-  connection closes are returned as `Action` values. The caller performs them.
+- `decide` returns writes to plugin sockets, Matrix sends, property-store operations, member
+  lookups and connection closes as `Action` values. The caller performs them.
 - `SocketServer::run` turns on TCP keepalive for each connection that it accepts.
 - `SocketServer::run` accepts TCP connections on the listener that the caller gives it, and starts
   one tokio task for each. A task reads and writes its connection and sends `Input` values into
   the inbound channel. When that channel is full, the task waits and reads no more.
 - `MatrixClient` talks to the homeserver over HTTPS: one long request for the sync at all
   times, and one request or more for each `send` and `members`. It reads the system clock for
-  the age rule. It keeps the SDK store, with the encryption keys of the device, as SQLite
-  files in `store_dir`, encrypted with the store passphrase. It logs with `tracing`: the
-  joined rooms after the first sync at `info`, a sync that failed at `warn`.
-- The socket is the first code of the crate that logs, with `tracing`: a connect and a disconnect
-  with its cause at `info`, a full queue and an error of `accept` at `warn`.
+  the age rule. It keeps the SDK store as SQLite files in `store_dir`, encrypted with the
+  store passphrase. That store holds the encryption keys of the device. It logs with
+  `tracing`: the joined rooms after the first sync at `info`, a sync that failed at `warn`.
+- The socket is the first code of the crate that logs, with `tracing`. A connect and a
+  disconnect with its cause are at `info`. A full queue and an error of `accept` are at `warn`.
 
 ## Verification
 
@@ -342,11 +359,13 @@ Known limits. The code does not check these:
 - No test runs `MatrixClient`: `connect`, `run_sync`, `send` and `members` talk to a
   homeserver. The tests in `matrix.rs` run the pure functions that hold its rules
   (`is_current`, `message_input`, `reaction_input`, `redaction_input`, `link_input`,
-  `outgoing`) and the `Debug` text of `MatrixConfig`. A check that is only compiled proves
-  that the futures of the client are `Send`. The client was tried by hand against a local
-  homeserver on 2027-01-01: two starts from one access token kept one device and its keys,
-  and messages that were sent between the starts were decrypted. The runbook of T16 repeats
-  that test.
+  `outgoing`) and the `Debug` text of `MatrixConfig`. A check that the compiler does, and that
+  never runs, proves that the futures of the client are `Send`.
+
+  We tried the client by hand
+  against a local homeserver on 2027-01-01. Two starts from one access token kept one device
+  and its keys. The second start decrypted the messages that a user sent between the starts.
+  The runbook of T16 repeats that test.
 - The tests in `socket.rs` use in-memory streams and the paused clock of tokio. No test opens a
-  real socket. The accept loop is tested through `accept_loop`, which takes any source of
+  real socket. The tests reach the accept loop through `accept_loop`, which takes any source of
   connections. `run` only joins a `TcpListener` to that loop, and no test calls `run`.

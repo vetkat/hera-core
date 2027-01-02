@@ -42,10 +42,10 @@ Framing (`frame.rs`):
 - After those bytes, a frame needs at least one ASCII digit and then `{`. Any other byte gives
   `Err(Unexpected(byte))`.
 - A declared size above `MAX_FRAME` (1 MiB) gives `Err(Oversize)`. A size of exactly `MAX_FRAME`
-  is accepted. A size of more than `MAX_SIZE_DIGITS` (7) digits gives `Err(Oversize)` at the
-  eighth digit, also when no `{` has arrived and also when the digits are zeros. So a buffer
+  is fine. A size of more than `MAX_SIZE_DIGITS` (7) digits gives `Err(Oversize)` at the
+  eighth digit, also when no `{` arrived yet and also when the digits are zeros. So a buffer
   that gives `Ok(None)` holds at most 7 digits, or the start of a frame of a known size.
-- A declared size of 0 gives `Err(Empty)`. The size 1 is accepted; its payload is `{`.
+- A declared size of 0 gives `Err(Empty)`. The size 1 is fine, and its payload is `{`.
 - An incomplete frame gives `Ok(None)`. On `Ok(Some((start, end)))`, `end <= buf.len()`,
   `buf[start..end]` is the payload and `end` is the number of bytes consumed.
 - `decode_frame` requires a UTF-8 payload, else `Err(NotUtf8)`.
@@ -63,7 +63,8 @@ harnesses call `frame_bounds`:
   rules above on a small input.
 - `zero_size_is_empty`, `too_many_digits_are_oversize`: the two rules for a size that cannot be
   one.
-- `encode_smallest_then_bounds_roundtrips`: the text `{` is framed and found again.
+- `encode_smallest_then_bounds_roundtrips`: the encoder frames the text `{`, and the decoder
+  finds it again.
 - `encoder_accepts_exactly_an_object_start`: the rule of `encode_frame` for the first byte, on
   each text of 0 to 4 printable bytes. It calls the private `check_payload`.
 - `bounds_never_panics`: `frame_bounds` does not panic on any input of 8 bytes.
@@ -97,7 +98,7 @@ Known limits. The code does not check these:
 
 - None. No I/O, no global state, no clock and no logging.
 - The functions that return `Vec<u8>` or `String` allocate.
-- `include_str!` in `lib.rs` reads two files from `docs/` when the crate is compiled.
+- `include_str!` in `lib.rs` reads two files from `docs/` when the compiler builds the crate.
 
 ## Verification
 

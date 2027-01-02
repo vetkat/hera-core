@@ -1,6 +1,6 @@
 # hera-core
 
-Hera Matrix bot — core.
+The core of the Hera Matrix bot.
 
 [![ci](https://github.com/vetkat/hera-core/actions/workflows/ci.yml/badge.svg)](https://github.com/vetkat/hera-core/actions/workflows/ci.yml)
 [![verify](https://github.com/vetkat/hera-core/actions/workflows/verify.yml/badge.svg)](https://github.com/vetkat/hera-core/actions/workflows/verify.yml)
@@ -21,10 +21,12 @@ run renders a per-proof report on its Actions page. See [`docs/verification.md`]
 Hera is a Matrix bot with a small core and plugins in any language. A plugin connects to the core
 and sends requests in the wire protocol of `hera-proto`. The router in `hera-core` takes each
 plugin request and each Matrix event, and returns a list of actions. A runtime performs the
-actions. The property store keeps the state of plugins. The plugin socket accepts the connections
-of plugins. The Matrix transport is one device of the Matrix account of the bot. The binary
-`hera` runs all of this; [Run the bot](#run-the-bot) says how. [ROADMAP.md](ROADMAP.md) lists
-the tasks that are left, T13 to T16.
+actions.
+
+The property store keeps the state of plugins. The plugin socket accepts the connections of
+plugins. The Matrix transport is one device of the Matrix account of the bot. The binary `hera`
+runs all of this, and [Run the bot](#run-the-bot) says how. [ROADMAP.md](ROADMAP.md) lists the
+tasks that are left, T13 to T16.
 
 ## Run the bot
 

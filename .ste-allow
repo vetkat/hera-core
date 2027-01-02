@@ -5,3 +5,5 @@
 # Fixed technical terms.
 word | * | harness | the Kani name for a proof function
 word | * | verif | what Kani and Verus do, and the name of the workflow and of the crate key
+ing-form | * | framing | the name of the layer that cuts the byte stream into frames
+ing-form | * | versioning | the name of the subject and of the file docs/versioning.md
