@@ -1,7 +1,7 @@
 # Deployment: the images, the example manifests, the runbook and the test with a homeserver
 
 * **Author:** Vetkat, drafted by Claude
-* **Status:** In Review
+* **Status:** Accepted
 * **Date:** 2027-01-02
 
 --------------------------------------------------------------------------------
@@ -137,7 +137,8 @@ volume of Docker takes the owner of `/data` in the image. In Kubernetes, `fsGrou
 volume writable. The core logs a warning at each start for the address `0.0.0.0`. In a
 container that address is correct, because the network decides who reaches the port.
 
-The `Dockerfile` pins both base images with a version and a digest. Renovate raises them.
+The `Dockerfile` pins both base images with a tag and a digest. The distroless image has the
+tag `nonroot` and no version tags, so its digest is the pin. Renovate raises both.
 `.dockerignore` exists already.
 
 ### The release job

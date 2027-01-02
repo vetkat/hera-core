@@ -32,8 +32,8 @@ reasons and the decisions. It replaces the text of Task 16 in the
 2. **The script**, `tools/e2e.py`, run as `python3 -m tools.e2e <core image> <plugin image>`:
    1. Make a Docker network and a work directory with a random name.
    2. Run the Synapse image in the mode `generate` on the work directory, with the user id
-      of the caller. Add to the configuration: a shared secret for registration, and no
-      federation. Start Synapse with its client port on `127.0.0.1`. Wait for `/health`.
+      of the caller. Read the shared secret for registration from the generated
+      configuration. Start Synapse with its client port on `127.0.0.1`. Wait for `/health`.
    3. Register the bot and the user with the shared secret. The registration gives a
       session with a device. Log that session of the bot out.
    4. Do the manual login of the bot with a device id.
@@ -66,10 +66,11 @@ reasons and the decisions. It replaces the text of Task 16 in the
    - a core whose `HERA_PROPERTY_DB` is outside the volume
    - a plugin that answers another text
    - a core with no volume
-6. **The workflows.** `e2e.yml` and the job `images` of `release.yml`.
-7. **The manifests.** `kubectl kustomize deploy/` must render. Check the objects once with
-   `kubectl apply --dry-run=client --validate=false`, or with a schema check if a tool for
-   it is at hand.
+6. **The workflows.** `e2e.yml` and the job `images` of `release.yml`. The job `images`
+   checks the repository out with `fetch-depth: 0`, as `notes` does, for the check that the
+   commit is on `main`.
+7. **The manifests.** `kubectl kustomize deploy/` must render. That is the only check of
+   the manifests.
 8. **The runbook**, `renovate.json` and the documents of target 8.
 
 ## Checks before the pull request

@@ -24,7 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-SYNAPSE_IMAGE = os.environ.get("SYNAPSE_IMAGE", "matrixdotorg/synapse:v1.144.0")
+SYNAPSE_IMAGE = os.environ.get("SYNAPSE_IMAGE", "matrixdotorg/synapse:v1.167.1")
 SERVER_NAME = "hs.test"
 LIMIT = 60  # seconds for each wait
 
@@ -268,11 +268,14 @@ def run(core_image: str, plugin_image: str) -> None:
             return probe
 
         # The plugin may not have its command yet, so the command goes out more than once.
-        def ping(sent):
+        # A reply to each of them counts.
+        sent = []
+
+        def ping():
             sent.append(hs.send(user_token, room, "!ping"))
             return wait_or_none(pong_for(sent), limit=10)
 
-        wait_for("reply `pong` to `!ping`", lambda: ping([]), pause=0)
+        wait_for("reply `pong` to `!ping`", ping, pause=0)
         print("ok: !ping gives pong", flush=True)
 
         value = secrets.token_hex(8)
@@ -290,14 +293,15 @@ def run(core_image: str, plugin_image: str) -> None:
         print("ok: a property is still there after a new start", flush=True)
 
         # The plugin may still wait to connect again.
-        wait_for("reply `pong` after the new start", lambda: ping([]), pause=0)
+        sent.clear()
+        wait_for("reply `pong` after the new start", ping, pause=0)
         print("ok: the plugin answers again after the new start", flush=True)
 
         devices = hs.call("GET", "/_matrix/client/v3/devices", token=bot_token)["devices"]
         if [device["device_id"] for device in devices] != ["HERAE2E"]:
             raise Failure(f"the bot has other devices than the one of the login: {devices}")
         print("ok: the bot has one device", flush=True)
-    except Failure:
+    except BaseException:
         for key in ("hs", "core", "ping"):
             print(f"----- the log of {key} -----", file=sys.stderr)
             print(docker("logs", "--tail", "80", names[key], check=False), file=sys.stderr)
@@ -327,8 +331,8 @@ def main(argv: list) -> int:
         return 1
     try:
         run(argv[1], argv[2])
-    except Failure as failure:
-        print(f"FAIL: {failure}", file=sys.stderr)
+    except (Failure, OSError, KeyError, ValueError) as failure:
+        print(f"FAIL: {type(failure).__name__}: {failure}", file=sys.stderr)
         return 1
     print("PASS")
     return 0
