@@ -389,6 +389,18 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_short_connection_at_the_largest_count_does_not_wrap_the_count() {
+        let script = Script::new(&[Try::Accept]);
+        let mut retry = Retry {
+            failures: u32::MAX,
+            last_hello: Some(Instant::now()),
+        };
+        let (_plugin, took) = seconds(&mut retry, &script).await;
+        assert_eq!(took, 60);
+        assert_eq!(retry.failures, u32::MAX);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn reconnect_closes_the_old_connection_before_it_opens_a_new_one() {
         let mut script = Script::new(&[Try::Accept]);
         let mut retry = Retry::default();
