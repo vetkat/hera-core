@@ -30,6 +30,11 @@ T16 adds four parts:
 * **Operator**: the person who installs and runs the bot.
 * **Deploy target**: the real cluster of the maintainer, with its names, its addresses and
   its secrets.
+* **Plugin port**: the TCP port 7878 of the core, where plugins connect. The core serves at
+  most 64 connections. A connection that sends no hello within 10 seconds ends.
+* **Cross-signing** and **recovery key**: the Matrix way to mark a device as verified. The
+  recovery key opens the stored keys of the account for a new device.
+* **`all-checks`**: the CI job that the branch protection of `dev` and `main` requires.
 * **Manual login**: one `POST /_matrix/client/v3/login` request by the operator. It gives the
   access token and the device id that the core uses. The
   [design of the Matrix transport](matrix-transport.md) has the reason.
@@ -106,86 +111,106 @@ manual acceptance test of the runbook.
 
 One `Dockerfile` at the root of the repository, with three stages:
 
-1. **`build`**, from the official Rust image of the pinned Rust version. It installs `cmake`,
-   because the TLS library of `matrix-sdk` builds C code. It runs
-   `cargo build --release --locked` for the two binaries.
-2. **`hera`**, from a distroless image with glibc and the CA certificates. It holds the binary
-   `hera` and runs as a user that is not root.
+1. **`build`**, from the official Rust image of the Rust version in `rust-toolchain.toml`. It
+   installs the build tools that the TLS library of `matrix-sdk` needs for its C code. It
+   runs `cargo build --release --locked` for the two binaries.
+2. **`hera`**, from the `cc` variant of the distroless image, of the same Debian release as
+   the build image. That variant has glibc, `libgcc` and the CA certificates. SQLite is part
+   of the binary. The stage holds the binary `hera` and an empty directory `/data` that
+   belongs to the user of the image.
 3. **`hera-plugin-ping`**, from the same base, with the binary of the plugin.
 
 `docker build --target hera` gives the image of the core, and
 `docker build --target hera-plugin-ping` the other. The first stage is the same for both, so
 the second build uses the cache of the first.
 
-The image of the core sets three variables: `HERA_LISTEN_ADDR=0.0.0.0:7878`,
-`HERA_STORE_DIR=/data/store` and `HERA_PROPERTY_DB=/data/properties.db`. The operator mounts
-a volume at `/data`. The user of the image has the id 65532, so the volume must be writable
-for that id. A `.dockerignore` keeps `target/` and `.git/` out of the build context.
+The names are `ghcr.io/vetkat/hera-core/hera` and `ghcr.io/vetkat/hera-core/hera-plugin-ping`:
+the registry, the owner, the repository and the binary. Each image has the label
+`org.opencontainers.image.source` with the URL of the repository.
+
+Both images run as the user 65532, which is not root. The image of the core sets three
+variables: `HERA_LISTEN_ADDR=0.0.0.0:7878`, `HERA_STORE_DIR=/data/store` and
+`HERA_PROPERTY_DB=/data/properties.db`. The operator mounts a volume at `/data`.
+
+A new named
+volume of Docker takes the owner of `/data` in the image. In Kubernetes, `fsGroup` makes the
+volume writable. The core logs a warning at each start for the address `0.0.0.0`. In a
+container that address is correct, because the network decides who reaches the port.
 
 The `Dockerfile` pins both base images with a version and a digest. Renovate raises them.
+`.dockerignore` exists already.
 
 ### The release job
 
-`.github/workflows/release.yml` gets a job `images`. It needs the job `notes`, and it runs
-only for a tag. Its steps:
+`.github/workflows/release.yml` gets a job `images` between the jobs `checks` and `notes`.
+The job `notes` makes the GitHub release, so a release exists only when the images exist.
+The steps of `images`:
 
 1. Check the repository out.
-2. Log in to `ghcr.io` with the token of the workflow. The job has `packages: write`.
-3. Build both targets.
-4. Push each image with the version of the tag, with no `v`.
+2. Build both targets.
+3. Run the test with a homeserver on the two images.
+4. For a tag only: log in to `ghcr.io` with the token of the workflow, and push each image
+   with the version of the tag, with no `v`.
 
-The job pushes no tag `latest`. An operator pins a version, and Renovate raises it.
+The job has the permissions `contents: read` and `packages: write`. It uses `docker` of the
+runner and no action of a third party. It pushes no tag `latest`. An operator pins a
+version, and Renovate raises it.
 
-The job uses `docker` of the runner and no action of a third party.
+A manual run of the workflow is a dry run, as today: it builds and tests, and pushes
+nothing.
+
+A new package on `ghcr.io` is private at first. After the first release, the maintainer sets
+both packages to public, once, in the package settings. `docs/versioning.md` gets that step.
 
 ### The test with a homeserver
 
-A Python script, `tools/e2e/run.py`, is the test. It uses only the standard library and the
+The test is a Python module, `tools/e2e.py`. It uses only the standard library and the
 `docker` command. It takes the names of the two images as arguments. A new workflow
-`.github/workflows/e2e.yml` builds both images from the `Dockerfile` and runs the script. So
+`.github/workflows/e2e.yml` builds both images from the `Dockerfile` and runs the module. So
 the job also tests the `Dockerfile`.
 
-The script:
+The test proves four things with a real homeserver, real images and real files:
 
-1. Makes a Docker network and a work directory, both with a random name.
-2. Writes a Synapse configuration: a SQLite database, no federation, and a shared secret for
-   registration. It starts the Synapse container and waits until `/health` answers.
-3. Registers two accounts through the registration API with the shared secret: the bot and a
-   user.
-4. Does the manual login of the bot: a login request with a device id. That gives the access
-   token.
-5. As the user: makes a room with no encryption and invites the bot. As the bot, with the
-   same access token: joins the room. The core never joins a room by itself.
-6. Starts the core container with its variables and a volume for `/data`. Starts the plugin
-   container with the plugin token and the address of the core.
-7. As the user: sends `!ping`. Reads the messages of the room until a message of the bot
-   arrives that has the body `pong` and is a reply to that event. The limit is 60 seconds.
-8. Speaks the plugin protocol itself on the published plugin port, as a plugin with the id
-   `e2e`: a hello, then a `property` request that sets a value.
-9. Stops the core container and starts a new one on the same volume. The new core uses the
-   same access token and device id.
-10. Reads the property back over a new connection, and checks the value.
-11. Sends `!ping` again and waits for `pong`. This shows that the ping plugin connected
-    again and registered its command again.
-12. Prints `PASS`. In each case, at the end, it removes the containers, the network and the
-    work directory. On a failure it first prints the logs of the three containers.
+1. The core starts from a manual login and answers `!ping` in a room with `pong`, as a reply
+   to that message.
+2. A property that a plugin sets is still there after a new start of the core on the same
+   volume.
+3. After that new start, the ping plugin connects again and answers `!ping` again.
+4. The core keeps one device. After the new start, the account of the bot has exactly one
+   device.
 
-The script has a time limit for each wait and exits with a code that is not zero on a
-failure. After a new start of the core, the plugin may still wait to connect. So in step 11 the
-script repeats `!ping` every 5 seconds up to the limit. It repeats no other command.
+How it works, in short. The [plan](../superpowers/plans/2027-01-02-deployment.md) has the
+steps.
 
-The pure parts of the script are functions with unit tests:
+* The test makes a Docker network, a Synapse container with an empty database and two
+  accounts: the bot and a user. The `generate` mode of the Synapse image writes the
+  configuration and the signing key. The test adds a shared secret for registration.
+* The test does the manual login of the bot. As the user, it makes a room with no encryption
+  and invites the bot. With the access token of the bot, it joins the room. The core never
+  joins a room by itself.
+* The core binds the plugin port only after it connected to the homeserver, and the ping
+  plugin exits when its first connection fails. So the test waits for the log line
+  `the bot listens for plugins` of the core before it starts the plugin. It waits for the
+  line `the plugin has a connection to the core` before it sends `!ping`.
+* For the property, the test speaks the plugin protocol itself, as a plugin with the id
+  `e2e`. A frame is the length in decimal digits and then the JSON text, so the codec is a
+  few lines. The test publishes the plugin port on `127.0.0.1` of the runner only.
+* After the new start, the plugin may still wait to connect. So the test repeats the second
+  `!ping` every 10 seconds, up to 60 seconds. It repeats no other command.
+* The homeserver has the default rate limits of Synapse. The test sends fewer than 10
+  messages.
+* Each wait has a time limit. At the end, in each case, the test removes the containers, the
+  network and the volumes. On a failure it first prints the logs of the three containers.
 
-* the frame of the plugin protocol: encode, and decode from a buffer
-* the Synapse configuration text
-* the signature of the registration request
-* the check that a room event is the wanted reply
-
-The tests are in `tools/e2e/test_run.py` and run with the other tool tests.
+The pure parts of the module are functions with tests in `tools/tests/test_e2e.py`. They are
+the frame codec, the signature of the registration request, and the check that a room event
+is the wanted reply. The job `e2e` runs `python3 -m tools.tests` before it builds the images.
+No other job runs the tool tests today.
 
 The workflow runs for each pull request and for each push to `dev` and `main`. It is not
-part of `all-checks`. The maintainer decides if the branch protection requires it. Until
-then, the author of a pull request treats a red `e2e` as a failure.
+part of `all-checks`, because it can fail for a reason outside the code, such as a failed
+image pull. The maintainer decides after the first weeks of runs if the branch protection
+requires it. Until then, the author of a pull request treats a red `e2e` as a failure.
 
 The job pins the Synapse image by version. A rule in `renovate.json` raises it.
 
@@ -196,27 +221,39 @@ node or a storage class.
 
 | File | Content |
 | --- | --- |
-| `kustomization.yaml` | The list of the files, the namespace `hera` and the two image versions. |
+| `kustomization.yaml` | The list of the files, the namespace `hera` and the two image versions. Kustomize keeps the versions in one place, where Renovate finds them. |
 | `namespace.yaml` | The namespace. |
 | `hera.yaml` | The Deployment of the core, with one replica and the strategy `Recreate`. Two copies of the core must never share the account or the database files. Also the Service on port 7878 and the PersistentVolumeClaim for `/data`. |
-| `ping.yaml` | The Deployment of the ping plugin, with the label `hera.plugin: "true"`. |
+| `ping.yaml` | The Deployment of the ping plugin, with the label `hera.plugin: "true"`. It reads only the key `HERA_PLUGIN_TOKEN` of the Secret, with `secretKeyRef`. So the plugin never gets the access token, the passphrase or the recovery key. |
 | `networkpolicy.yaml` | A NetworkPolicy of plain Kubernetes: only pods with the label `hera.plugin: "true"` reach port 7878 of the core. |
 | `secret.example.yaml` | A Secret with placeholder values and a comment for each key. The kustomization does not list it. |
 | `README.md` | What to change, and what the example does not decide. |
 
 The Deployment of the core:
 
-* reads the secrets from the Secret `hera` with `envFrom`, and the other variables as plain
-  values
-* has a liveness probe and a readiness probe of the kind `tcpSocket` on port 7878. Each
-  probe gives two log lines at the level `info` in the core, and holds one of the 64
-  connection places for a moment. The period is 30 seconds
-* runs as the user 65532, with a file system that is read-only outside `/data`, with no
-  added capabilities and with `fsGroup: 65532`
+* reads the secrets from the Secret `hera` with `envFrom`. The other variables, such as
+  `HERA_HOMESERVER_URL`, `HERA_USER_ID`, `HERA_ROOMS` and `HERA_ADMINS`, are plain values in
+  the Deployment
+* has a startup probe and a liveness probe of the kind `tcpSocket` on port 7878, and no
+  readiness probe. Plugins connect to the core, and the Service has no other client, so a
+  readiness probe adds nothing. The core opens the port only after it connected to the
+  homeserver. So the startup probe allows 5 minutes: a period of 10 seconds and 30 failures.
+  The liveness probe has a period of 30 seconds
+* runs as the user 65532 with `runAsNonRoot`, `fsGroup: 65532`, no privilege escalation, no
+  capabilities and the default seccomp profile. The root file system is read-only. `/data`
+  is the volume, and `/tmp` is an `emptyDir` for the temporary files of SQLite
+
+Each probe gives two log lines at the level `info` in the core. A probe still passes when
+all 64 connection places are full, because the core accepts the connection and then drops
+it.
+
+The ping plugin exits when the core does not listen yet, so its pod starts again until the
+core is up. The README says that this is normal.
 
 The NetworkPolicy carries weight. A peer with no token can hold all 64 connection places and
 so keep plugins out ([protocol hardening](protocol-hardening.md)). The kubelet probes from
-the node, and a NetworkPolicy does not block that traffic. The README says that the cluster
+the node. Most network plugins let that traffic pass a NetworkPolicy, but the README tells
+the operator to check it for their plugin. The README says that the cluster
 needs a network plugin that enforces NetworkPolicy. It also says that the operator adds the
 egress rule to the homeserver for their own network.
 
@@ -236,11 +273,13 @@ kustomization. It does not check the fields of each object against the API of Ku
    password goes into no file of the bot.
 3. **The secret.** The keys of the Secret: the access token, the device id, the store
    passphrase, the plugin token and, after step 5, the recovery key. How to make a token of
-   32 or more characters.
+   32 or more characters. The values that are no secret go into the Deployment: the URL of
+   the homeserver, the user id, the rooms and the admins.
 4. **The rooms.** Log in as the bot with another Matrix client. Join the rooms. Put the room
    ids in `HERA_ROOMS`.
 5. **Cross-signing.** In that client, set cross-signing and the recovery key up. Put the
-   recovery key in the Secret. Log that client out.
+   recovery key in the Secret. Log that client out. After the first start that shows the
+   device as verified, the operator can remove the recovery key from the Secret.
 6. **The start.** Apply the manifests. The log must show the joined rooms.
 7. **The acceptance test**, a list with a box for each line. It is the list of the plan:
    * `!ping` in an encrypted room gives `pong`.
@@ -309,6 +348,15 @@ request says so.
 * **Cons**: Four more actions to pin and to trust in a job that has `packages: write`.
 * **Reason for Rejection**: A release is rare, and the plain `docker` command is enough. The
   job `e2e` can get a cache later if its time hurts.
+
+### Alternative F: The property check stays a manual step of the runbook
+
+* **Pros**: No codec for the plugin protocol in the test. The note of T9 asked for a manual
+  step only.
+* **Cons**: Then no automated test ever uses a real database file.
+* **Reason for Rejection**: The codec is a few lines, and the check runs on each pull
+  request. A small Rust program on `hera-rs` was the other way. It needs a third image that
+  exists only for the test.
 
 ## Risks & Mitigations
 
