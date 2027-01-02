@@ -39,7 +39,8 @@ see it pass, commit. A test module has
 `#[tokio::test(start_paused = true)]` and a time limit.
 
 1. **The crate and `retry_delay`.** Tests: 0 failures give zero, 1 gives 1 second, 2 give 2,
-   7 and `u32::MAX` give 60. Then the Kani harness with the three rules of the design.
+   7 and `u32::MAX` give 60. Then the Kani harness with the rules of the design: no panic, at most 60 seconds, at least
+   1 second after a failure, and never a shorter wait after one failure more.
 2. **`Error`.** Tests: `is_busy` is true only for `Failed` with the text `busy`; `is_fatal`
    is true for the five kinds of the design and false for `Failed` and `TooLarge`.
 3. **The request builders.** One test for each of the 16 operations compares the request with
@@ -54,7 +55,7 @@ see it pass, commit. A test module has
 6. **`PluginEvent::from_event`.** Tests for each variant, more parameters at the end, a
    parameter of the wrong type (gives `Other`), and an unknown name.
 7. **`handshake`.** A scripted core over `tokio::io::duplex`. Tests: `ok` gives a client and
-   the hello was the first frame; a close gives `Refused`; `success: false` gives `Failed`;
+   the hello was the first frame; a close gives `Refused`, also inside the frame of the response; `success: false` gives `Failed`;
    a stream whose read or write fails with `ConnectionReset`, `ConnectionAborted` or
    `BrokenPipe` gives `Refused`; the `Debug` text of `Hello` has no token.
 8. **`request`.** Tests: a response; two events before the response stay in order for

@@ -344,7 +344,8 @@ the `Hello`, because it sends it again.
 
 * A response with `success: true`: the client is ready.
 * A response with `success: false`: `Error::Failed`.
-* The connection ends with no response: `Error::Refused`. The core gives no reason, so the
+* The connection ends before a complete response arrived, also inside a frame:
+  `Error::Refused`. The core gives no reason, so the
   text of the error lists the causes:
   * the token is wrong
   * the plugin id is empty or has a dot
@@ -406,6 +407,14 @@ A client that is not usable still holds its connection, and the machine of the p
 answers the keepalive probes for it. So a plugin that connects again before it drops the old
 client is refused for ever. `reconnect` takes the old client by value, so a plugin cannot get
 the order wrong.
+
+The core frees a plugin id when its loop handles the end of the old connection. The new hello
+comes on another connection and can arrive first. The first try of `reconnect` is then
+refused, and the second try, 1 second later, succeeds.
+
+In the loop of the crate text, the first client comes from `connect`, so the `Connector` has
+no time of a good hello for it. If that first connection ends soon, the first `reconnect` has
+no wait. That is one try with no wait in the life of a plugin.
 
 Step 1 is for a plugin whose connection ends soon after each good hello. Without it such a
 plugin would connect again with no wait, for ever.
@@ -493,7 +502,7 @@ has one direction in each build: `hera-rs` never depends on `hera-core`.
 | CUJ 3, a second client with the same id gets `Refused` | a close after the hello | yes |
 | CUJ 3, the waits of the `Connector` | yes, on the paused clock | |
 | The `Connector`: a short connection counts as a failure, 60 seconds set the count to zero, 15 seconds for a try with no answer, a cancelled call | yes, on the paused clock | |
-| `reconnect` drops the old client first | yes: the source of streams sees the old stream closed | yes: a client of the same plugin id connects after `reconnect` took the old one |
+| `reconnect` drops the old client first | yes: the source of streams sees the old stream closed | In part. `reconnect` needs a real socket, so the test shows the rule under it: while the old `Plugin` lives, a `handshake` with the same id gives `Refused`. After the test drops it, a `handshake` with the same id succeeds. The test tries again until the core handled the disconnect. |
 | The forms of a refusal | yes: a stream whose read or write fails | |
 | CUJ 4, `busy` | yes | |
 | CUJ 5, a cancelled call gives `Unusable` | yes | |
