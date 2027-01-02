@@ -1,7 +1,7 @@
 # `hera-rs`: the plugin SDK for Rust
 
 * **Author:** Vetkat, drafted by Claude
-* **Status:** Accepted. Five EGM rounds; the last one found no Blocker and no Major.
+* **Status:** Accepted. The design had five EGM rounds. The last one found no Blocker and no Major.
 * **Date:** 2027-01-02
 
 --------------------------------------------------------------------------------
@@ -15,7 +15,7 @@ This design is task T13 of the
 `hera-rs`, a library for plugins in Rust. A plugin calls `message(room, body)` and the library
 does the protocol.
 
-The plan for T13 is out of date. Its list of methods was written before the protocol
+The plan for T13 is out of date. Its list of methods is older than the protocol
 hardening, the runtime and the `busy` response. A later note under its heading states the rule
 for the wait before a new connection, but the list of methods does not follow it. The plan
 also leaves five decisions open. The Problem section lists them. This
@@ -59,7 +59,7 @@ another failure.
    the send is in the queue of the core. When 64 sends wait, the response is the failure
    `busy`. A `members` request gets the same failure when the queue is full. The plugin must
    be able to tell this failure from the others.
-4. **A call can be cancelled.** A plugin can put a time limit around a call. If the limit ends
+4. **A plugin can cancel a call.** A plugin can put a time limit around a call. If the limit ends
    the call after the request left and before the response came, the response arrives later.
    The client must not take it as the answer to the next request.
 5. **Where the test runs.** The issue asks for a test of the client against the real
@@ -81,12 +81,12 @@ refused, closed), so the library needs an error type of its own.
   request within 10 seconds.
 * An event that arrives while the client waits for a response is not lost and not reordered.
 * Each failure is a value of one error type. No input of the core makes the library panic.
-* After a call that was cancelled or that failed on the connection, the client refuses each
-  later call. It never gives a response to the wrong request.
+* After a call that the plugin cancelled or that failed on the connection, the client
+  refuses each later call. It never gives a response to the wrong request.
 * A plugin can connect again with a wait that grows from 1 second to 60 seconds. A plugin
   whose connections end soon after each hello waits too.
 * A plugin that waits for events learns within about one minute that the machine of the core
-  is gone.
+  failed.
 * The tests use no real network and no real clock.
 * A test drives the client against the real `SocketServer` and the real runtime loop.
 
@@ -138,7 +138,7 @@ The plugin sends a message while 64 sends wait in the core. The call returns an 
 `is_busy()` on it is true. A `members` request at that moment gets the same error. The plugin waits and sends again, or drops the message. The
 connection stays usable.
 
-### CUJ 5: A call is cancelled
+### CUJ 5: A time limit ends a call
 
 The plugin wraps `members` in a time limit of 5 seconds. The limit ends the call. The next call
 that sends a request returns the error `Unusable`. `is_fatal()` on it is true. The plugin
@@ -171,12 +171,13 @@ These functions and types do no I/O. Unit tests call them with plain values.
 * **Request builders.** One function for each request builds a `hera_proto::message::Request`
   from typed arguments. Example: `reply(room, event_id, body)` gives the request `reply` with
   the three parameters in the order of the router.
-* **`Inbox`.** It holds the bytes that arrived and are not used yet. `extend(bytes)` adds
-  bytes. `next()` gives the next complete frame as `Inbound::Response` or `Inbound::Event`,
-  or `None` when the buffer has no complete frame. It finds the frame with
-  `hera_proto::frame::frame_bounds`. It removes line ends in front of a frame as they arrive,
-  as the reader of the core does, so a peer that sends only line ends does not fill the
-  buffer. A JSON object with the field `event` is an event. A JSON
+* **`Inbox`.** It holds the bytes that arrived and that nothing used yet. `extend(bytes)`
+  adds bytes. `next()` gives the next complete frame as `Inbound::Response` or
+  `Inbound::Event`, or `None` when the buffer has no complete frame. It finds the frame with
+  `hera_proto::frame::frame_bounds`.
+
+  It removes line ends in front of a frame as they arrive, as the reader of the core does.
+  So a peer that sends only line ends does not fill the buffer. A JSON object with the field `event` is an event. A JSON
   object with the field `success` is a response. Anything else is a protocol error.
 * **Response readers.** One function for each request that returns data takes the `Response`
   and gives the typed value. Example: the response to `rooms` gives `Vec<String>`. A response
@@ -185,10 +186,12 @@ These functions and types do no I/O. Unit tests call them with plain values.
 * **`PluginEvent::from_event`.** It turns an `Event` into a typed event. See
   [Events](#events).
 * **`retry_delay(failures)`.** The wait before the next try, after `failures` tries in a row
-  that gave no lasting connection. It is 1 second for 1 failure and doubles with each failure,
-  up to 60 seconds. For 0 failures it is zero. A Kani harness proves
-  for every `u32` `n` that it does not panic, that the result is at most 60 seconds, that it
-  is at least 1 second for `n > 0`, and that
+  that gave no connection of one minute or more. It is 1 second for 1 failure and doubles with each failure,
+  up to 60 seconds. For 0 failures it is zero.
+
+  A Kani harness proves four
+  rules for every `u32` `n`. The function does not panic. The result is at most 60 seconds.
+  It is at least 1 second for `n > 0`. And
   `retry_delay(n) <= retry_delay(n.saturating_add(1))`.
 * **`Hello::new(token, plugin_id, version)`.** It holds the three texts of the hello. See
   [Hello](#hello).
@@ -260,7 +263,7 @@ says so.
 
 1. If the client is not usable, return `Error::Unusable`.
 2. Encode the request as a frame. If it does not fit in a frame, return `Error::TooLarge`.
-   Nothing was written, so the client stays usable.
+   The client wrote nothing, so it stays usable.
 3. Mark the client as not usable.
 4. Write the frame.
 5. Take frames from the `Inbox` until a response arrives. Read from the stream only when the
@@ -274,7 +277,7 @@ says so.
 7. Mark the client as usable again, and return the response.
 
 The rule behind the steps: the client is not usable from the moment before the first wait
-until a complete response to this request arrived. So a call that is cancelled in step 4 or 5
+until a complete response to this request arrived. So a call that the plugin cancels in step 4 or 5
 leaves the client not usable. A call that fails in step 4, 5 or 6 does the same.
 
 A method of the table then reads the response:
@@ -299,13 +302,13 @@ When the stream ends, the error is `Error::Closed`, also when it ends inside a f
    is not usable too, so the events that arrived before a failure are not lost.
 2. If the client is not usable, return `Error::Unusable`.
 3. Take the next frame from the `Inbox`. Read from the stream only when the `Inbox` has no
-   complete frame: an event can be there already, from the read that brought a response. An
+   complete frame. An event can be there already, from the read that brought a response. An
    event is the result. A response
    here has no request: mark the client as not usable and return `Error::Protocol`. Bytes
    that are no frame, a read error and the end of the stream mark the client as not usable
    too.
 
-`next_event` can be cancelled at any point with no loss. Its only point of waiting is one read
+A plugin can cancel `next_event` at any point with no loss. Its only point of waiting is one read
 from the stream, and bytes that were read are in the `Inbox` before the next wait. A plugin
 can use it in `tokio::select!` beside a timer.
 
@@ -326,7 +329,7 @@ is a JSON array of texts. The two `Option` fields are `null` on the wire when th
 absent. The source is `decide_matrix` and `dispatch_command` in `router.rs`.
 
 `from_event` gives a named variant when the name of the event is known and the parameters
-that the variant needs have the right types. More parameters at the end are ignored: the
+that the variant needs have the right types. It ignores more parameters at the end: the
 [versioning rules](../versioning.md) let a minor version add an optional parameter. Each other
 event becomes `Other`. So a newer core does not break an older plugin, and no event is lost.
 
@@ -363,21 +366,23 @@ so a unit test gives `handshake` a stream whose read or write fails with those e
 The library checks neither the plugin id nor the size of the hello. Both rules are in the
 core, and a copy in the library could drift from them.
 
-### Connecting again
+### A new connection
 
 A private function `open(addr)` opens a TCP connection and turns on TCP keepalive. Each
 connection of the library comes from it.
 
 `connect(addr, hello)` calls `open` and then `handshake`. It tries once and has no time
-limit of its own. A plugin calls it at its start: a wrong token gives an error at once, and
-an address that does not answer gives one after the time limit of the system.
+limit of its own. A plugin calls it at its start. A wrong token gives an error at once. An
+address that does not answer gives one after the time limit of the system.
 
-Keepalive uses the numbers of the core: the first probe after 30 seconds of silence, then one
-each 10 seconds, and the end after 3 probes with no answer. Without it, a plugin that waits in
-`next_event` sends nothing and never learns that the machine of the core is gone. With it the
-read fails after about one minute. An error of the system call is logged and not returned: the
-connection works without keepalive. No test covers `open`, because it needs a real socket. It
-is a few lines. The three numbers are a copy of private constants of the core
+Keepalive uses the numbers of the core. The first probe comes after 30 seconds of silence.
+Then one probe comes each 10 seconds. After 3 probes with no answer the connection ends.
+
+Without keepalive, a plugin that waits in `next_event` sends nothing and never learns that the
+machine of the core failed. With it the read fails after about one minute. `open` logs an
+error of the system call and does not return it: the connection works without keepalive.
+
+No test covers `open`, because it needs a real socket. It is a few lines. The three numbers are a copy of private constants of the core
 (`KEEPALIVE_IDLE`, `KEEPALIVE_INTERVAL` and `KEEPALIVE_PROBES` in `socket.rs`). If the copy
 drifts, each side still finds a dead peer, only after another time.
 
@@ -386,8 +391,8 @@ hello succeeds, so it returns no error. The `Connector` holds two values between
 count of failures, and the time of its last good hello (`Option<tokio::time::Instant>`, so the
 paused clock of the tests moves it).
 
-1. Take the time of the last good hello out of the `Connector`. If there is none, do nothing:
-   that is the first call, or a call after one that was cancelled. If the connection lasted
+1. Take the time of the last good hello out of the `Connector`. If the `Connector` has no time, do
+   nothing: that is the first call, or a call after one that the plugin cancelled. If the connection lasted
    less than 60 seconds, count one failure more. If it lasted 60 seconds or more, set the
    count to zero.
 2. Wait `retry_delay(failures)`.
@@ -398,19 +403,19 @@ paused clock of the tests moves it).
 
 The count does not pass `u32::MAX`.
 
-`Connector::connect` can be cancelled. The count stays as it was at that moment. A try that
-was cancelled before its end is not counted.
+A plugin can cancel `Connector::connect`. The count stays as it was at that moment. A try
+that did not end does not count.
 
 `Connector::reconnect(old)` drops the client `old` and then does the steps of `connect`. The
 order matters. The core keeps the first connection of a plugin id and refuses a second one.
 A client that is not usable still holds its connection, and the machine of the plugin still
 answers the keepalive probes for it. So a plugin that connects again before it drops the old
-client is refused for ever. `reconnect` takes the old client by value, so a plugin cannot get
+client gets a refusal for ever. `reconnect` takes the old client by value, so a plugin cannot get
 the order wrong.
 
 The core frees a plugin id when its loop handles the end of the old connection. The new hello
-comes on another connection and can arrive first. The first try of `reconnect` is then
-refused, and the next try, after the wait of step 2, succeeds.
+comes on another connection and can arrive first. The core then refuses the first try of
+`reconnect`, and the next try, after the wait of step 2, succeeds.
 
 In the loop of the crate text, the first client comes from `connect`, so the `Connector` has
 no time of a good hello for it. If that first connection ends soon, the first `reconnect` has
@@ -481,10 +486,15 @@ of them the plugin does the same thing: it drops the client and connects again.
 ### The tests
 
 The unit tests of `hera-rs` cover the pure part with plain values. For the client they use a
-scripted core: a task that holds the other end of a `tokio::io::duplex` stream, reads frames
-and writes the bytes that the test chose. This shows the cases that the real core cannot show
-on demand: an event before a response, a response with the wrong `did`, bytes that are no
-frame, `busy`, and a close at each point.
+scripted core. It is a task that holds the other end of a `tokio::io::duplex` stream. It reads
+frames and writes the bytes that the test chose. This shows the cases that the real core
+cannot show on demand:
+
+* an event before a response
+* a response with the wrong `did`
+* bytes that are no frame
+* `busy`
+* a close at each point
 
 The test against the real core is in `hera-core`, in a new test module
 `crates/hera-core/src/sdk_tests.rs`. `hera-core` gets `hera-rs` as a dev-dependency. The test
@@ -563,7 +573,7 @@ The [plugin socket design](plugin-socket.md) left this to T13 (its Alternative E
 * **Pros**: One piece of code finds frames in a buffer for both sides.
 * **Cons**: A reader that gives each payload as text would serve both sides. It would hold
   about fifteen lines: a call of `frame_bounds`, a `drain`, and the removal of line ends. The
-  rule of the core for the first frame works on the buffer before a frame is complete, so the
+  rule of the core for the first frame works on the buffer before a frame is complete. So the
   core would still need its own code around the shared reader. The reader would be public API
   of `hera-proto`, with a Kani harness.
 * **Reason for Rejection**: The shared part is too small to be worth a public contract. The
@@ -619,7 +629,7 @@ refuse such a hello with an error of its own.
   for ever and shows nothing without a log subscriber. **Mitigation:** the crate text starts
   with `connect`, which fails at once.
 * **Risk:** the core gets a new event or a new parameter. **Mitigation:** `Other`, and the
-  rule that more parameters at the end are ignored.
+  rule that the library ignores more parameters at the end.
 * **Risk:** a plugin author reads `ok` from `message` as a receipt. **Mitigation:** the text
   of each send method and the crate text say what `ok` means.
 * **Risk:** a plugin waits for ever for a response when the core process hangs and its machine

@@ -39,42 +39,59 @@ see it pass, commit. A test module has
 `#[tokio::test(start_paused = true)]` and a time limit.
 
 1. **The crate and `retry_delay`.** Tests: 0 failures give zero, 1 gives 1 second, 2 give 2,
-   7 and `u32::MAX` give 60. Then the Kani harness with the rules of the design: no panic, at most 60 seconds, at least
-   1 second after a failure, and never a shorter wait after one failure more.
-2. **`Error`.** Tests: `is_busy` is true only for `Failed` with the text `busy`; `is_fatal`
-   is true for the five kinds of the design and false for `Failed` and `TooLarge`.
+   7 and `u32::MAX` give 60. Then the Kani harness with the four rules of the design.
+2. **`Error`.** Tests:
+   - `is_busy` is true only for `Failed` with the text `busy`.
+   - `is_fatal` is true for the five kinds of the design, and false for `Failed` and
+     `TooLarge`.
 3. **The request builders.** One test for each of the 16 operations compares the request with
    the wire table of the design. `redact` without a reason has two parameters.
    `CommandOptions` with no rooms has no key `rooms`.
 4. **The response readers.** Tests for each field of the table: the good value, the field
    that is absent, the wrong type, and `success: false`. `property_get` reads `null` as
    `None`.
-5. **`Inbox`.** Tests: a response, an event, two frames in one chunk, each split of a stream
-   of frames, line ends in front, only line ends (the buffer stays empty), bytes that are no
-   frame, JSON that is neither response nor event, and a frame with a size over the limit.
+5. **`Inbox`.** Tests:
+   - a response, an event, and two frames in one chunk
+   - each split of a stream of frames
+   - line ends in front of a frame, and only line ends (the buffer stays empty)
+   - bytes that are no frame, and a frame with a size over the limit
+   - JSON that is neither a response nor an event
 6. **`PluginEvent::from_event`.** Tests for each variant, more parameters at the end, a
    parameter of the wrong type (gives `Other`), and an unknown name.
-7. **`handshake`.** A scripted core over `tokio::io::duplex`. Tests: `ok` gives a client and
-   the hello was the first frame; a close gives `Refused`, also inside the frame of the response; `success: false` gives `Failed`;
-   a stream whose read or write fails with `ConnectionReset`, `ConnectionAborted` or
-   `BrokenPipe` gives `Refused`; the `Debug` text of `Hello` has no token.
-8. **`request`.** Tests: a response; two events before the response stay in order for
-   `next_event`; a wrong `did` gives `Protocol` and then `Unusable`; the 64 characters
-   exception; a close gives `Closed`, also inside a frame; a request over 1 MiB gives
-   `TooLarge` and the client stays usable; `busy`; a cancelled call gives `Unusable`;
-   `Overrun`.
-9. **`next_event`.** Tests: an event; a response with no request gives `Protocol`; the queue
-   is given out on a client that is not usable, and then `Unusable`; a cancelled call loses
-   no event, with a frame that arrives in two parts.
+7. **`handshake`.** A scripted core over `tokio::io::duplex`. Tests:
+   - `ok` gives a client, and the hello was the first frame.
+   - A close gives `Refused`, also inside the frame of the response.
+   - `success: false` gives `Failed`.
+   - A stream whose read or write fails with `ConnectionReset`, `ConnectionAborted` or
+     `BrokenPipe` gives `Refused`.
+   - The `Debug` text of `Hello` has no token.
+8. **`request`.** Tests:
+   - A request gives its response.
+   - Two events before the response stay in order for `next_event`.
+   - A wrong `did` gives `Protocol` and then `Unusable`. The exception of 64 characters.
+   - A close gives `Closed`, also inside a frame.
+   - A request over 1 MiB gives `TooLarge`, and the client stays usable.
+   - `busy` leaves the client usable.
+   - A call that the test cancels gives `Unusable`.
+   - `Overrun`.
+9. **`next_event`.** Tests:
+   - An event.
+   - A response with no request gives `Protocol`.
+   - A client that is not usable gives the events of its queue, and then `Unusable`.
+   - A call that the test cancels loses no event, with a frame that arrives in two parts.
 10. **The 16 methods.** One test for each against the scripted core, which answers with the
     response of the real core.
 11. **`Connector`.** The private function with a source of streams. Tests on the paused
-    clock: the first try has no wait; the waits are 1, 2 and 4 seconds after three refusals;
-    a core that never answers costs 15 seconds for each try; a connection that lasted less
-    than 60 seconds counts as a failure; one that lasted 60 seconds sets the count to zero;
-    a cancelled call keeps the count; a `reconnect` with no time of a good hello has no
-    wait; a refused try and then a good one cost 1 second; `reconnect` closes the old stream before the source
-    gives a new one.
+    clock:
+    - The first try has no wait.
+    - The waits are 1, 2 and 4 seconds after three refusals.
+    - A core that never answers costs 15 seconds for each try.
+    - A connection that lasted less than 60 seconds counts as a failure.
+    - A connection that lasted 60 seconds sets the count to zero.
+    - A call that the test cancels keeps the count.
+    - A `reconnect` with no time of a good hello has no wait.
+    - A refused try and then a good one cost 1 second.
+    - `reconnect` closes the old stream before the source gives a new one.
 12. **The real core.** `sdk_tests.rs`, with the rows of the test table of the design.
 13. **Mutation checks.** Commit first. For each rule, one wrong version of the code must make
     a test fail. The pull request lists them.

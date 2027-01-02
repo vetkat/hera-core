@@ -76,8 +76,8 @@ impl fmt::Debug for Hello {
 /// Each method sends one request and waits for its response. An event that arrives first
 /// waits in a queue for [`Plugin::next_event`].
 ///
-/// When a call fails on the connection, or when the plugin cancels a call that sends a
-/// request, the client is not usable any more: each later request returns
+/// A call can fail on the connection, and the plugin can cancel a call that sends a request.
+/// After that the client is not usable any more: each later request returns
 /// [`Error::Unusable`]. The client never gives a response to the wrong request.
 /// [`Error::is_fatal`] tells this case from a failure that the core answered.
 ///
@@ -90,9 +90,9 @@ pub struct Plugin<S> {
     events: VecDeque<(Event, usize)>,
     /// The sum of the sizes in `events`.
     pending_bytes: usize,
-    /// The limit for `pending_bytes`. It is [`MAX_PENDING_BYTES`]; a test sets a small one.
+    /// The limit for `pending_bytes`. It is [`MAX_PENDING_BYTES`]. A test sets a small one.
     max_pending_bytes: usize,
-    /// False from the moment before a request is written until its complete response
+    /// False from the moment before the client writes a request until the complete response
     /// arrived, and after each error of the connection.
     usable: bool,
 }
@@ -150,7 +150,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Plugin<S> {
     /// # Errors
     ///
     /// [`Error::Refused`] when the connection ends before a complete response arrived. The
-    /// core gives no reason; the text of the error lists the causes. [`Error::Failed`] for a
+    /// core gives no reason. The text of the error lists the causes. [`Error::Failed`] for a
     /// failure response, and [`Error::Protocol`] or [`Error::Io`] for anything else.
     pub async fn handshake(stream: S, hello: &Hello) -> Result<Self, Error> {
         let mut plugin = Self {
@@ -161,7 +161,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Plugin<S> {
             max_pending_bytes: MAX_PENDING_BYTES,
             usable: true,
         };
-        // The core sends events only after it accepted the hello, so the limit for the events
+        // The core sends events only after it accepted the hello. So the limit for the events
         // in the queue is zero here: an event in place of the response is an error.
         plugin.max_pending_bytes = 0;
         let response =
@@ -182,12 +182,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Plugin<S> {
     /// Sends the request `action` with the parameters `params` and gives the response.
     ///
     /// Each other method that sends a request calls this one. Use it for a request of a newer
-    /// core that this crate does not know. The response can be a failure response: look at
+    /// core that this crate does not know. The response can be a failure response: read
     /// its field `success`.
     ///
     /// # Errors
     ///
-    /// [`Error::TooLarge`] when the request does not fit in a frame; the client stays usable.
+    /// [`Error::TooLarge`] when the request does not fit in a frame. The client stays usable.
     /// Each other error ends the client: see [`Error::is_fatal`].
     pub async fn request(&mut self, action: &str, params: Vec<Value>) -> Result<Response, Error> {
         self.exchange(wire::request(action, params)).await
@@ -231,7 +231,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Plugin<S> {
     /// Reads once from the stream into the inbox. The end of the stream is [`Error::Closed`].
     ///
     /// The read is the only point of waiting, and bytes that were read are in the inbox
-    /// before the function returns. So a caller can be cancelled here with no loss.
+    /// before the function returns. So a caller can stop here with no loss.
     async fn fill(&mut self) -> Result<(), Error> {
         let mut chunk = [0u8; READ_CHUNK];
         let count = self.stream.read(&mut chunk).await?;
@@ -247,9 +247,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Plugin<S> {
     /// Gives the next event.
     ///
     /// Events that arrived while a request waited come first, in the order in which the core
-    /// sent them. They are given out also when the client is not usable.
+    /// sent them. The client gives them also when it is not usable.
     ///
-    /// This call can be cancelled with no loss, so it works in `tokio::select!`.
+    /// The plugin can cancel this call with no loss, so it works in `tokio::select!`.
     ///
     /// # Errors
     ///
@@ -288,7 +288,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Plugin<S> {
     /// Sends `request` and reads its response with `read`.
     ///
     /// A response of another shape than the one that this crate knows ends the client: the
-    /// peer is then not the core that this crate knows.
+    /// peer is not the core that this crate knows.
     async fn call<T>(
         &mut self,
         request: Request,

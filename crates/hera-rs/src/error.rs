@@ -32,8 +32,8 @@ pub enum Error {
     /// usable after it.
     #[error("too many events arrived while a request waited for its response")]
     Overrun,
-    /// An earlier call failed on the connection or was cancelled. Connect again.
-    #[error("the client is not usable: an earlier call failed or was cancelled")]
+    /// An earlier call failed on the connection, or the plugin cancelled it. Connect again.
+    #[error("the client is not usable: an earlier call failed, or the plugin cancelled it")]
     Unusable,
     /// The core answered `success: false`. The client stays usable.
     #[error("the request `{action}` failed: {error}")]
@@ -43,7 +43,7 @@ pub enum Error {
         /// The text that the core gave.
         error: String,
     },
-    /// The request does not fit in a frame. Nothing was sent, and the client stays usable.
+    /// The request does not fit in a frame. The client sent nothing and stays usable.
     #[error("the request does not fit in a frame")]
     TooLarge,
 }

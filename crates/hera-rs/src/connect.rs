@@ -31,8 +31,9 @@ const TRY_LIMIT: Duration = Duration::from_secs(15);
 /// Opens a TCP connection to the core at `addr` and turns on TCP keepalive.
 ///
 /// A plugin that waits for events sends nothing. Without keepalive it never learns that the
-/// machine of the core is gone. With it the read fails after about one minute. An error of the
-/// system call is logged and not returned: the connection works without keepalive.
+/// machine of the core failed. With it the read fails after about one minute. The function
+/// logs an error of the system call and does not return it: the connection works without
+/// keepalive.
 async fn open(addr: &str) -> io::Result<TcpStream> {
     let stream = TcpStream::connect(addr).await?;
     let keepalive = TcpKeepalive::new()
@@ -53,7 +54,7 @@ async fn open(addr: &str) -> io::Result<TcpStream> {
 ///
 /// # Errors
 ///
-/// [`Error::Io`] when the connection cannot be opened, and the errors of
+/// [`Error::Io`] when the system cannot open the connection, and the errors of
 /// [`Plugin::handshake`].
 pub async fn connect(addr: &str, hello: &Hello) -> Result<Plugin<TcpStream>, Error> {
     let stream = open(addr).await?;
@@ -72,15 +73,15 @@ struct Retry {
 
 impl Retry {
     /// Tries until a hello succeeds. `dial` opens the next connection. The steps are in the
-    /// design, under "Connecting again".
+    /// design, under "A new connection".
     async fn connect<S, D, Fut>(&mut self, hello: &Hello, mut dial: D) -> Plugin<S>
     where
         S: AsyncRead + AsyncWrite + Unpin,
         D: FnMut() -> Fut,
         Fut: Future<Output = io::Result<S>>,
     {
-        // `take`: a connection is judged once. After a cancelled call there is no time here,
-        // and the count stays as it is.
+        // `take`: each connection counts once. After a call that the plugin cancelled, no time
+        // is here, and the count stays as it is.
         if let Some(last_hello) = self.last_hello.take() {
             if last_hello.elapsed() < LASTING {
                 self.failures = self.failures.saturating_add(1);
@@ -121,7 +122,7 @@ impl Retry {
         Fut: Future<Output = io::Result<S>>,
     {
         // The core keeps the first connection of a plugin id and refuses a second one. So the
-        // old connection must be closed before the new hello.
+        // old connection must end before the new hello.
         drop(old);
         self.connect(hello, dial).await
     }
@@ -159,7 +160,7 @@ impl Connector {
 
     /// Tries until a hello succeeds, and gives the client.
     ///
-    /// The call can be cancelled. The count of failures stays.
+    /// The plugin can cancel the call. The count of failures stays.
     ///
     /// If the plugin still has a client for the same plugin id, use
     /// [`Connector::reconnect`]: the core refuses a second connection of a plugin id.
@@ -174,8 +175,8 @@ impl Connector {
     /// core refuses a second connection of a plugin id. This method takes the old client, so
     /// the new hello comes after the end of the old connection.
     ///
-    /// The core frees the plugin id a moment after the old connection ends. So the first try
-    /// can be refused, and the next one succeeds.
+    /// The core frees the plugin id a moment after the old connection ends. So the core can
+    /// refuse the first try, and the next one succeeds.
     pub async fn reconnect(&mut self, old: Plugin<TcpStream>) -> Plugin<TcpStream> {
         let addr = self.addr.as_str();
         self.retry.reconnect(old, &self.hello, || open(addr)).await
@@ -195,7 +196,7 @@ mod tests {
     /// What the scripted core does with one try of the plugin.
     #[derive(Clone, Copy)]
     enum Try {
-        /// The connection cannot be opened.
+        /// The system cannot open the connection.
         NoConnection,
         /// The core reads the hello and closes the connection.
         Refuse,
@@ -368,7 +369,7 @@ mod tests {
         drop(first);
         let hello = hello();
         for _ in 0..2 {
-            // The call waits 1 second, and its try is cancelled before the time limit.
+            // The call waits 1 second, and the test cancels its try before the time limit.
             let limit =
                 tokio::time::timeout(Duration::from_secs(5), retry.connect(&hello, script.dial()));
             assert!(limit.await.is_err());

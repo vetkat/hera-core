@@ -10,12 +10,15 @@ const MAX_SECONDS: u64 = 60;
 const MAX_DOUBLINGS: u32 = 6;
 
 /// The wait before the next try to connect, after `failures` tries in a row that gave no
-/// lasting connection.
+/// connection of one minute or more.
 ///
 /// No failure gives no wait. One failure gives 1 second. Each failure more doubles the wait, up
-/// to 60 seconds. Kani proves for every `failures` that the function does not panic, that the
-/// wait is at most 60 seconds and at least 1 second after a failure, and that one failure more
-/// never gives a shorter wait (`proofs::the_wait_is_bounded_and_never_gets_shorter`).
+/// to 60 seconds.
+///
+/// Kani proves four rules for every `failures`
+/// (`proofs::the_wait_is_bounded_and_never_gets_shorter`). The function does not panic. The
+/// wait is at most 60 seconds. After a failure it is at least 1 second. One failure more never
+/// gives a shorter wait.
 pub fn retry_delay(failures: u32) -> Duration {
     let Some(doublings) = failures.checked_sub(1) else {
         return Duration::ZERO;

@@ -50,10 +50,10 @@
 //!   that the message reached the room.
 //! - **`busy`.** When 64 sends wait in the core, a send and [`Plugin::members`] fail, and
 //!   [`Error::is_busy`] is true. The plugin decides if it sends again later.
-//! - **A call that is cancelled ends the client.** If a time limit ends a call that sends a
+//! - **A call that the plugin cancels ends the client.** If a time limit ends a call that sends a
 //!   request, the response can still arrive later. So the client then refuses each request
-//!   with [`Error::Unusable`]. [`Plugin::next_event`] is the exception: it can be cancelled
-//!   with no loss, so it works in `tokio::select!`.
+//!   with [`Error::Unusable`]. [`Plugin::next_event`] is the exception: the plugin can cancel
+//!   it with no loss, so it works in `tokio::select!`.
 //! - **After an error for which [`Error::is_fatal`] is true**, give the client to
 //!   [`Connector::reconnect`].
 //! - **A refused hello has no reason.** The core closes the connection and says nothing.

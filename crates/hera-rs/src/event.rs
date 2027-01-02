@@ -62,7 +62,7 @@ pub enum PluginEvent {
         room: String,
         /// The user id of the sender.
         sender: String,
-        /// The id of the event that was removed.
+        /// The id of the event that the sender removed.
         redacted_event_id: String,
     },
     /// The bot got its connection to the homeserver. Each plugin gets this event.
@@ -77,7 +77,7 @@ impl PluginEvent {
     /// The event with named fields, for an event of the wire.
     ///
     /// A named variant needs the name of the event and the right types for its parameters.
-    /// More parameters at the end are ignored: a newer core can add one. Each other event
+    /// The function ignores more parameters at the end: a newer core can add one. Each other event
     /// becomes [`PluginEvent::Other`].
     pub fn from_event(event: Event) -> PluginEvent {
         named(&event).unwrap_or(PluginEvent::Other(event))

@@ -1,8 +1,8 @@
 //! The plugin SDK `hera-rs` against the real socket server and the real runtime loop.
 //!
 //! The streams are in memory, and the homeserver and the property store are the fakes. So
-//! these tests check that the SDK and the core agree on the protocol: the names of the
-//! requests, the order of the parameters and the fields of the responses and the events.
+//! these tests check that the SDK and the core agree on the protocol. That is the names of the
+//! requests, the order of the parameters, and the fields of the responses and the events.
 //!
 //! The module is inside the crate because `SocketServer::accept_loop`, which serves a
 //! connection from memory, is visible only here.
@@ -135,7 +135,7 @@ async fn a_plugin_answers_a_command() {
     within(plugin.reply(ROOM, "$cmd", "pong")).await.unwrap();
 
     // `reply` returns when the send is in the queue. One worker does the sends and the
-    // `members` queries in order, so after the answer to `members` the reply is sent.
+    // `members` queries in order. So the worker sent the reply before the answer to `members`.
     within(plugin.members(ROOM)).await.unwrap();
     assert_eq!(
         core.matrix.sent(),
@@ -196,7 +196,7 @@ async fn the_core_refuses_a_wrong_token_a_wrong_id_and_an_id_that_is_in_use() {
         Err(Error::Refused)
     ));
 
-    // The rule under `Connector::reconnect`: the id is free after the old client is dropped.
+    // The rule under `Connector::reconnect`: the id is free after the test drops the old client.
     // The core frees it when its loop handled the end of the old connection, so the test
     // tries until then.
     drop(first);
