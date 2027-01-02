@@ -21,8 +21,20 @@ the example that an author of a plugin copies.
 ### Terms
 
 * **Core**: the daemon `hera`.
-* **SDK**: the crate `hera-rs`. Its type `Plugin` is one connection to the core, and its
-  `Connector` connects again after a connection ended.
+* **SDK**: the crate `hera-rs`. [Its design](plugin-sdk.md) has the details. This design
+  uses four parts of it:
+  * `connect(addr, &hello)` opens a connection, sends the hello and gives a `Plugin`. It
+    tries once.
+  * A `Plugin` is one connection to the core after a good hello. This design calls it the
+    client.
+  * `Connector::new(addr, hello)` makes a `Connector`. Its `reconnect(old)` drops the old
+    client and tries until a hello succeeds. It waits 1 second after the first failure and
+    doubles the wait up to 60 seconds. It returns no error.
+  * `Error::is_fatal()` is true for an error after which the client is not usable: a read or
+    write error, a closed connection, a protocol error. It is false for a failure response
+    of the core, such as `busy`.
+* **Supervisor**: the program that starts the plugin and starts it again after it exits, such
+  as systemd or Kubernetes.
 * **Full loop**: the path of one command. The homeserver gives a message to the core. The
   router of the core makes a `COMMAND` event for the plugin. The plugin sends a `reply`
   request. The core sends the reply to the homeserver.
@@ -41,7 +53,8 @@ The plan for T14 is short, and three points of it do not fit the code of today:
 2. **The plugin must be a library too.** The test must run the code of the plugin on a stream
    in memory. A binary with all its code in `main` cannot do that.
 3. **The subscription.** The plan lets the plugin subscribe to `COMMAND`. The router sends a
-   command to the plugin that registered it, with no subscription.
+   command to the plugin that registered it, with no subscription. So the plugin does not
+   subscribe.
 
 The plan also leaves open how the plugin gets the token and the address of the core, and what
 it does when the connection ends.
@@ -79,19 +92,27 @@ message.
 
 ### CUJ 2: The core starts again
 
-An operator starts the core again. The connection of the plugin ends. The plugin logs that,
-waits, and connects again when the core is up. It registers `ping` again. Ravi writes `!ping`
-and gets `pong`. The operator did not touch the plugin.
+An operator starts the core again. The connection of the plugin ends. The plugin logs that.
+The `Connector` of the SDK then tries again, with its growing wait, until the core is up.
+
+The plugin registers `ping` again. Ravi writes `!ping` and gets `pong`. The operator did not
+touch the plugin.
 
 ### CUJ 3: The token is wrong
 
 An operator starts the plugin with a wrong token. The core refuses the hello. The plugin logs
-the error, which lists the possible causes, and exits with code 1. The operator sees it at
-once.
+the error and exits with code 1. The SDK writes the text of that error. The text lists the
+possible causes: a wrong token, a plugin id that is in use, or a core with 64 connections.
+The operator sees it at once.
+
+The plugin exits in the same way when it starts before the core, and when an older copy of
+it still holds the id `ping`. The supervisor starts it again.
 
 ### CUJ 4: The homeserver is slow
 
-Ravi writes `!ping` while 64 sends wait in the core. The core answers the `reply` request
+Ravi writes `!ping` while 64 sends wait in the core. That is the limit of the queue of sends
+of the core ([runtime design](runtime.md)), and with a homeserver that does not answer a
+send can wait for minutes. The core answers the `reply` request
 with `busy`. The plugin logs a warning and does not send again: a `pong` that comes a minute
 late helps nobody. The plugin keeps its connection and answers the next `!ping`.
 
@@ -100,8 +121,9 @@ late helps nobody. The plugin keeps its connection and answers the next `!ping`.
 ### The crate
 
 `crates/hera-plugin-ping` is a new member of the workspace, with a library and a binary of the
-same name. It depends on `hera-rs`, `tokio`, `tracing` and `tracing-subscriber`. It does not
-depend on `hera-core`.
+same name. It depends on `hera-rs`, `tokio`, `tracing`, `tracing-subscriber` and `thiserror`.
+It does not depend on `hera-core`. Its tests also use `hera-proto`, `serde_json` and the
+feature `test-util` of `tokio`.
 
 ```mermaid
 flowchart LR
@@ -123,12 +145,16 @@ command do not change the answer.
 **`serve(&mut Plugin<S>) -> Result<(), Error>`** works on one connection until it ends. `S` is
 any stream, so the test gives it a stream in memory.
 
-1. Register the command `ping` with the default options: each user, each room of the bot.
+1. Register the command `ping` with the default options: each user, each room of the bot. If
+   the registration fails, return the error, also when it is a failure response of the core.
+   A plugin with no command has no work.
 2. Take the next event. Give it to `answer`.
 3. For a `Reply`, send the `reply` request.
-4. If the request fails and `is_fatal()` is false, log a warning and go to step 2. This
-   covers `busy` and each other failure response of the core.
-5. If a call returns an error for which `is_fatal()` is true, return that error.
+4. If the `reply` request fails and `is_fatal()` is false, log a warning and go to step 2.
+   This covers `busy` and each other failure response of the core. A comment at this line
+   says that the plugin drops the reply on purpose.
+5. If `next_event` or the `reply` request returns an error for which `is_fatal()` is true,
+   return that error.
 
 The function returns only with an error, because a connection has no good end.
 
@@ -142,7 +168,12 @@ unit test gives it a map. `Config::from_env()` calls it with the environment.
 | `HERA_CORE_ADDR` | no | The address of the plugin socket of the core. The default is `127.0.0.1:7878`, the default listen address of the core. |
 
 The plugin does not check the form of the token. The core has that rule, and the SDK reports
-a refusal. An empty `HERA_PLUGIN_TOKEN` is an error here, because it can never work. The
+a refusal. An empty `HERA_PLUGIN_TOKEN` is an error here, because it can never work. A value
+that is not Unicode text is an error too, for both variables.
+
+The plugin gives `HERA_CORE_ADDR` to the SDK as text and does not parse it. So a host name
+with a port works, as in a container. A wrong address shows as a failed connection, with
+exit code 1. The
 `Debug` text of `Config` hides the token.
 
 The plugin id is `ping`, and the version text of the hello is the version of the crate.
@@ -155,17 +186,28 @@ The plugin id is `ping`, and the version text of the hello is the version of the
    is `info`.
 2. Read the configuration. On an error, log it and exit with code 2.
 3. Install the handlers for SIGINT and SIGTERM.
-4. Connect once with `hera_rs::connect`. On an error, log it and exit with code 1. This is
+4. Run the work and wait for a signal at the same time, with one `tokio::select!`, as the
+   `main.rs` of the core does. A signal ends the program with code 0. The program then drops
+   the client, which closes the connection.
+
+The work is a function of its own:
+
+1. Connect once with `hera_rs::connect`, with a time limit of 15 seconds. On an error or at
+   the end of the time limit, return the error. `main` logs it and exits with code 1. This is
    CUJ 3.
-5. Loop: run `serve`. When it returns, log the error and get a new client from
-   `Connector::reconnect`, which drops the old client first.
-6. A signal at any point ends the program with code 0.
+2. Run `serve`.
+3. When `serve` returns an error for which `is_fatal()` is false, return it. `main` logs it
+   and exits with code 1. That is the case of a core that refuses the registration.
+4. If not, log the error and get a new client from `Connector::reconnect`. Go to step 2.
+
+`Connector::reconnect` returns no error. While the core is down, it tries again with its
+wait. A signal still ends the program, because the `select!` drops the work.
 
 The exit codes are the ones of the core: 0 for a signal, 1 for a failure, 2 for a wrong
 configuration.
 
-No test runs `main.rs`. It holds no rule of its own: each branch calls a function that has a
-test, or the SDK.
+No test runs `main.rs`. It holds the loop of the work, the `select!` and the exit codes. The
+CI job of T16, which starts the binary against a real core, is the check for them.
 
 ### The test of the full loop
 
@@ -181,26 +223,37 @@ prefix is `!`. Then:
 1. The test does the hello of the plugin with `Plugin::handshake` on a stream in memory, and
    starts `hera_plugin_ping::serve` on that client in a task.
 2. It waits until the core has the command. For that it sleeps 1 millisecond on the paused
-   clock of tokio. That clock moves only when each task waits, so at that moment the plugin
-   has its response to the registration.
-3. It sends the Matrix input `!ping` and waits in the same way until `FakeMatrix` has a send.
+   clock of tokio. A test with `start_paused = true` runs on one thread, and
+   [that clock](https://docs.rs/tokio/latest/tokio/time/fn.pause.html) moves only when no
+   task can run. No task of the test blocks a thread, and no timer of the core is shorter
+   than 1 millisecond. So at that moment the plugin has its response to the registration.
+3. It puts the Matrix input `!ping` in the input queue of the runtime, as the Matrix transport
+   does. Then it waits in the same way until `FakeMatrix` has a send.
 4. It checks that `FakeMatrix` got exactly one send: a `Reply` in the room of the message,
    to the event id of the message, with the body `pong`.
 
 More cases in the same module:
 
-* A message `!pong`, a message `ping` with no prefix, and a `!ping` in a room that is not in
-  the list give no send.
+* A message `!pong` gives no send. The test then sends `!ping` and checks that `FakeMatrix`
+  has exactly one send, so the check does not depend on the wait alone.
 * After the connection of the plugin ends, a new connection with a new `serve` answers again.
-  This is the part of CUJ 2 that a test in memory can show.
+  The test ends the first connection from the side of the core, with `Writers::close`. The
+  first `serve` then returns `Closed`. The core removes a connection with its commands when
+  the connection ends, so the second connection registers `ping` again. This is the part of
+  CUJ 2 that a test in memory can show.
+
+The router has its own tests for a message with no prefix and for a room that is not in the
+list.
 
 The unit tests of the crate cover `answer` and `Config` with plain values. They cover `serve`
-against a scripted core:
+against a scripted core: a task at the other end of a stream in memory, which sends the bytes
+that the test chose. The SDK has such a helper for its own tests, and it is not public. This
+crate has a small one of its own. The cases:
 
 * the registration
 * a reply
 * `busy` (CUJ 4)
-* a failure response to the registration
+* a failure response to the registration, which ends `serve` with an error that is not fatal
 * the end of the connection
 
 ## Alternatives Considered
@@ -210,8 +263,9 @@ against a scripted core:
 That is the text of the plan.
 
 * **Pros**: It also runs `SocketServer::run` and `hera_rs::connect`.
-* **Cons**: A test with a real socket. The project removed its last one on purpose: such a
-  test can fail for a port that is in use, and it needs the real clock.
+* **Cons**: A test with a real socket. Such a test can fail for a port that is in use, and it
+  needs the real clock. The tests of the socket server use streams in memory for that reason
+  ([plugin socket design](plugin-socket.md)).
 * **Reason for Rejection**: The rule of the project. T16 adds the run with real sockets, in a
   CI job with a throwaway homeserver.
 
@@ -220,8 +274,8 @@ That is the text of the plan.
 * **Pros**: The test is beside the plugin.
 * **Cons**: `hera-core` would get a public function that exists for tests, and the plugin
   would build `matrix-sdk` for its tests.
-* **Reason for Rejection**: The same as for the SDK: the test module in `hera-core` needs no
-  new public API.
+* **Reason for Rejection**: The test module in `hera-core` needs no new public API. The
+  [design of the SDK](plugin-sdk.md) rejects the same idea for its test.
 
 ### Alternative C: A binary only, with no library
 
@@ -233,14 +287,19 @@ That is the text of the plan.
 
 * **Pros**: The user always gets an answer.
 * **Cons**: The answer can come a minute late, and the plugin needs a clock and a queue.
-* **Reason for Rejection**: An example must stay short. The crate text names the choice, so an
-  author of another plugin decides for their own case.
+* **Reason for Rejection**: An example must stay short. A comment at the line names the
+  choice, so an author of another plugin decides for their own case.
 
 ## Risks & Mitigations
 
 * **Risk:** an author copies the plugin and keeps the choice to drop a reply after `busy`,
   where their plugin needs the reply. **Mitigation:** a comment at that line names the
   choice.
+* **Risk:** an operator changes the token of the core while the plugin runs. The plugin then
+  tries for ever and logs a warning for each try, and it does not exit. **Mitigation:** the
+  warnings name the refusal. The operator starts the plugin again with the new token.
+* **Risk:** the plugin starts before the core and exits. **Mitigation:** the README says that
+  the plugin needs a supervisor.
 * **Risk:** `main.rs` has no test and breaks in silence. **Mitigation:** it is short, and the
   CI job of T16 starts the binary against a real core.
 

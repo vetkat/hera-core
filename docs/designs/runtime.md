@@ -419,8 +419,9 @@ The loop counts the waiting sends of each connection, and answers `busy` above a
   gives a line at `warn`. *Mitigation:* the socket server allows 64 connections, and the port
   is for plugins only. A limit on the rate of log lines needs a clock: Future Improvements.
 * **A slow disk slows the loop.** *Mitigation:* none now.
-* **`main` has no test.** *Mitigation:* it has no branch but the error paths. T14, the
-  reference plugin, runs the whole loop.
+* **`main` has no test.** *Mitigation:* it has no branch but the error paths. The CI job of
+  T16 starts the binary against a throwaway homeserver. The test of T14 runs the loop with
+  the reference plugin, but not `main`.
 * **The sync ends with an error and the bot ends.** *Mitigation:* the deployment starts it
   again. T16.
 * **The token is in `RouterState`, which has a derived `Debug`.** *Mitigation:* the runtime
