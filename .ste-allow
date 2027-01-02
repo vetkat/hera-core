@@ -7,3 +7,9 @@ word | * | harness | the Kani name for a proof function
 word | * | verif | what Kani and Verus do, and the name of the workflow and of the crate key
 ing-form | * | framing | the name of the layer that cuts the byte stream into frames
 ing-form | * | versioning | the name of the subject and of the file docs/versioning.md
+
+# A state of a thing, which the checker reads as a passive verb.
+passive | * | authenticated | the state of a connection after a correct hello
+
+# Quotes.
+passive | docs/designs/proofs.md | Alternative A is done | the words of the maintainer

@@ -25,16 +25,16 @@ Three safety rules are about that map:
   that only goes up, so this does not happen in the daemon.
 
 Kani gave no result in 12 minutes on two trial harnesses on a `BTreeMap` (Kani 0.69.0, default
-settings; see [`proofs.md`](proofs.md)). Today a test checks these rules, for three connections
+settings, see [`proofs.md`](proofs.md)). Today a test checks these rules, for three connections
 and two valid plugin ids. That test is the state walk,
 `the_safety_rules_hold_in_every_reachable_state`.
 
-This design moves each change of the map into one of four small functions and proves those
-with Verus, for any number of connections and for plugin ids of any length. The router calls
+This design moves each change of the map into one of four small functions. Verus proves those
+functions, for any number of connections and for plugin ids of any length. The router calls
 the functions. Verus does not check the router: the state walk still checks that the router
 uses them in the right way.
 
-The maintainer asked on 2027-01-01 whether Verus can be used on the router. Two trials gave
+The maintainer asked on 2027-01-01 if Verus can work on the router. Two trials gave
 the answer. The first, on 2027-01-01, is in Alternative A of `proofs.md`. The second, on
 2027-01-02, finished the open proof, and ran inside the workspace. Its code is the crate
 `crates/hera-conn` of this branch. The statements in `proofs.md` and `docs/verification.md`
@@ -68,7 +68,7 @@ that the second rule is open are out of date after this design.
    a function with a Verus proof: add, remove, authenticate, close.
 2. Each such function keeps C2, and changes only the connections that it names.
 3. The router changes the set of connections and those two fields only through these
-   functions. The state walk and code review check that; Verus does not. The requests
+   functions. The state walk and code review check that, and Verus does not. The requests
    `subscribe`, `unsubscribe` and `command` change the subscriptions and commands of their own
    connection in the router, with no proof.
 4. The normal build, the tests, the lints and the Kani job work as before.
@@ -87,11 +87,11 @@ None. The maintainer answered these on 2027-01-02:
 
 1. **New dependencies of the daemon.** `hera-core` now depends on `vstd`, and through it on
    five more crates of the Verus project. Two are procedural macros, which run code at build
-   time. `vstd` has `unsafe` code in 9 of its 141 files. The versions are dated pre-releases
-   (`0.0.0-2026-12-27-0304`). *Answer:* accepted.
+   time. `vstd` has `unsafe` code in 9 of its 141 files. The versions are pre-releases with a
+   date (`0.0.0-2026-12-27-0304`). *Answer:* accepted.
 2. **A third crate** in the workspace, `hera-conn`. *Answer:* accepted.
 3. **A CI job.** The job `verus` is a change under `.github/`. The maintainer wrote on pull
-   request 20 that CI changes are allowed. *Answer:* a red `verus` job must block a merge. So
+   request 20: "You can make ci changes." *Answer:* a red `verus` job must block a merge. So
    `verus` is a required check of the branches `dev` and `main`, as `kani` is.
 
 ## Critical User Journeys (CUJs)
@@ -129,14 +129,15 @@ None. The maintainer answered these on 2027-01-02:
 when another connection than `me` has the id.
 
 The crate source has the exact `requires` and `ensures` of each function. They are the
-definition; this table is a summary.
+definition, and this table is a summary.
 
 The types `ConnId`, `Connection` and `CommandReg` move from `hera-core::state` to `hera-conn`.
 `hera-core::state` exports them again under the same names.
 
 The specifications compare plugin ids as sequences of characters. Two `String` values have the
 same characters exactly when they have the same bytes, so this agrees with the Kani proofs,
-which are on bytes. No Unicode form is changed: a composed and a decomposed "é" are two ids.
+which are on bytes. Nothing changes a Unicode form: a composed and a decomposed "é" are two
+ids.
 
 ### The rules, and what checks each part
 
@@ -165,17 +166,17 @@ Differences to the code before, none of which a plugin can see:
 3. A refused second connection now costs one copy of the plugin id, and the search looks at
    each connection. There are at most 64 connections.
 
-### What is trusted and not proved
+### What we trust and do not prove
 
 * **The preconditions at the call from the router.** Verus does not check a precondition when
   code outside a `verus!` block calls the function. The router must give a map that is well
   formed and has the ids apart. The map is well formed because only safe Rust builds it, and
-  `unsafe` is forbidden in the workspace. The ids are apart as long as the router changes the
+  the workspace forbids `unsafe`. The ids are apart as long as the router changes the
   map only through the four functions.
 * **The specifications of `vstd`** for `BTreeMap`, iterators and `String`. They are axioms:
   Verus takes them as true.
-* **The toolchains.** Verus reads the standard library of Rust 1.100.1. The daemon is built
-  with 1.101.
+* **The toolchains.** Verus reads the standard library of Rust 1.100.1. The build of the
+  daemon uses 1.101.
 * **The macro.** The shipped code is what the `verus!` macro leaves in a normal build.
 
 ### How one source serves two builds
@@ -197,8 +198,8 @@ Measured on 2027-01-02, on the machine of the author, in a container with Rust 1
 * `cargo verus verify -p hera-conn`: "15 verified, 0 errors", in about 40 seconds with a cold
   cache. About 30 seconds are for `vstd`.
 * The normal build, the linter with `-D warnings`, the doc build and the 125 + 15 tests pass
-  on Rust 1.101. The linter reads code inside the `verus!` block: a trial `unwrap()` there
-  was refused.
+  on Rust 1.101. The linter reads code inside the `verus!` block: it refused a
+  trial `unwrap()` there.
 * The Kani job builds `vstd` too. `cargo kani -p hera-core`: 8 of 8 harnesses, 2 min 43 s.
 * Twelve mutation checks. Each made Verus report an error. The plan lists them.
 
@@ -220,7 +221,7 @@ A new job `verus` in `.github/workflows/verify.yml`:
    `hera-conn` does not say "15 verified, 0 errors".
 
 The job has a time limit of 15 minutes. It runs on each push to `main` and `dev` and on each
-pull request, as the `kani` job does. The download on each run is simpler than an image; an
+pull request, as the `kani` job does. The download on each run is simpler than an image. An
 image is the next step if the download gives trouble.
 
 To run the proofs on your machine, `docs/verification.md` has the commands.
@@ -246,15 +247,15 @@ Remove the `verus!` wrapper and the specifications from `hera-conn`, and the dep
 
 ### Alternative C: A proof of a model, not of the code
 
-* **Cons:** the proof is then about a copy of the logic.
-* **Reason for Rejection:** the trial shows that the real code can be proved.
+* **Cons:** the proof then covers a copy of the logic.
+* **Reason for Rejection:** the trial shows that Verus can prove the real code.
 
 ### Alternative D: `vstd` only when Verus runs
 
 Keep the macros in the normal build and leave `vstd` out of it.
 
 * **Pros:** no `vstd` code in the daemon.
-* **Cons:** not tried. The `verus!` macro is exported by `vstd`.
+* **Cons:** not tried. `vstd` exports the `verus!` macro.
 * **Reason for Rejection:** not needed: the maintainer accepted `vstd` in the daemon.
 
 ## Risks & Mitigations
@@ -263,10 +264,10 @@ Keep the macros in the normal build and leave `vstd` out of it.
   *Mitigation:* the state walk, rules 2 and 8, and review. Future Improvements has a type that
   closes this gap.
 * **Verus or `vstd` changes and a proof breaks.** Verus has a release each week and no stable
-  version. *Mitigation:* the release, its checksum and `vstd` are pinned. An update is a pull
-  request of its own.
+  version. *Mitigation:* the job pins the release and its checksum, and the manifest pins `vstd`. An
+  update is a pull request of its own.
 * **A pull request that does not touch `hera-conn` makes the `verus` job red.** A change of
-  `Cargo.lock` can cause that: the workspace has one lock file, and a new version of a shared
+  `Cargo.lock` can cause that. The workspace has one lock file, and a new version of a shared
   crate can need a newer Rust than Verus has. The job is a required check, so that pull
   request cannot merge. *Mitigation:* hold that version back, or update Verus first.
 * **The Verus toolchain is behind or ahead of the workspace.** Behind: `hera-conn` cannot use

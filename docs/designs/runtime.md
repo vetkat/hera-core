@@ -20,9 +20,14 @@ that make one program of them:
 
 The plan for T12 is out of date in several places. Four notes under
 [its heading](../superpowers/plans/2026-06-26-hera-core.md#task-12-config--runtime-glue-the-effect-loop--mainrs)
-list them: the configuration has an access token and no password, the loop must not wait for
-the homeserver, the runtime uses the trait `PluginSocket`, and the list of rooms is an
-allow-list. This design replaces the text of the plan for T12.
+list them:
+
+* The configuration has an access token and no password.
+* The loop must not wait for the homeserver.
+* The runtime uses the trait `PluginSocket`.
+* The list of rooms is an allow-list.
+
+This design replaces the text of the plan for T12.
 
 ### Terms
 
@@ -42,9 +47,9 @@ allow-list. This design replaces the text of the plan for T12.
 1. The loop must not wait for the homeserver. `MatrixTransport::send` and `members` can take
    30 seconds each. A loop that waits for them gives no plugin an answer in that time.
 2. The messages of one plugin must reach a room in the order in which the plugin sent them.
-3. The router cannot log. The operator must still see a `hello` that ends in a close, and
-   a configuration that makes the bot silent: an empty list of rooms, or an empty command
-   prefix.
+3. The router cannot log. The operator must still see a `hello` that ends in a close. The
+   operator must also see a configuration that makes the bot silent: an empty list of rooms,
+   or an empty command prefix.
 4. The secrets of the configuration must not reach a log.
 5. Each rule must have a test that uses no network, no disk and no real clock. The tests run
    on the paused clock of `tokio`.
@@ -104,7 +109,7 @@ For the maintainer. None blocks the build: each has a default that the build use
 
 ### CUJ 4: A room is busy
 
-* **Given** a plugin that reads, and is subscribed to `MESSAGE`.
+* **Given** a plugin that reads, and that subscribes to `MESSAGE`.
 * **When** 500 messages come from Matrix with no pause.
 * **Then** the plugin gets 500 events in the order of the messages, and its connection stays.
 * **Covered by:** `a_burst_of_500_messages_reaches_a_plugin_that_reads`. It uses the real
@@ -163,11 +168,12 @@ The rules:
   `HERA_COMMAND_PREFIX` that is set and empty gives an empty prefix. Then the router
   dispatches no command. `warnings` reports it.
 * A value that is not UTF-8 is an error.
-* Spaces around an entry of a list are removed. An empty entry is dropped. One bad entry
-  fails the configuration.
-* The ids are checked with the parsers of `matrix-sdk` (`UserId::parse`, `RoomId::parse`).
+* The reader removes the spaces around an entry of a list, and it drops an empty entry. One
+  bad entry fails the configuration.
+* The parsers of `matrix-sdk` check the ids (`UserId::parse`, `RoomId::parse`).
 * **The token** has 32 to 1024 bytes. Each byte is printable ASCII, and not a space, `"` or
-  `\`. So the token has the same bytes in JSON, and a line end from a secret file is refused.
+  `\`. So the token has the same bytes in JSON, and a line end from a secret file makes the
+  token not valid.
   The payload of a `hello` is at most 4096 bytes (`MAX_FIRST_FRAME` in `socket.rs`), so more
   than 3000 bytes are left for the plugin id and the JSON around it. The check is the pure
   function `valid_token(&[u8]) -> bool`.
@@ -219,7 +225,7 @@ the actions in their order:
 | `Matrix(action)` | A send of the router itself, such as the refusal of a command. It puts the action in the Matrix queue. |
 | `MembersQuery { conn, did, room }` | It puts the query in the Matrix queue. |
 
-`socket.send` to a connection that has ended does nothing, and a full queue of a plugin closes
+`socket.send` to a connection that ended does nothing, and a full queue of a plugin closes
 that connection. Both are rules of `PluginSocket`. The socket server gives each connection
 a number from a counter that only goes up, so a late response never reaches another plugin.
 
@@ -237,21 +243,23 @@ The worker takes the entries of the queue one at a time and calls `MatrixTranspo
 sends keep their order, and the loop does not wait.
 
 * The worker is part of the future of `run`: `run` joins the loop and the worker, and starts
-  no task. If `run` is dropped, the worker stops. When the input channel closes, the loop
+  no task. If the caller drops `run`, the worker stops. When the input channel closes, the loop
   closes the queue, the worker performs what is left, and `run` returns.
 * The queue holds at most 64 entries.
 * The loop answers a `Send`. `ok` means that the action is in the queue. It does not mean
   that the action reached the room. When the queue is full, the response is the failure
   `busy`, and the plugin can try again. So no plugin gets `ok` for a send that the bot then
-  drops. The router of T8 gave `ok` itself, before the send. It now returns `Send`, which
-  names the connection, and the runtime gives the response.
-* When the queue is full, a `MembersQuery` gets the failure response `busy` too. A `Matrix`
-  action of the router is dropped, with a warning in the log: no plugin asked for it.
-* An error of `send` is logged. The plugin has its `ok` already.
+  drops.
+
+  The router of T8 gave `ok` itself, before the send. It now returns `Send`, which names the
+  connection, and the runtime gives the response.
+* When the queue is full, a `MembersQuery` gets the failure response `busy` too. The loop
+  drops a `Matrix` action of the router, with a warning in the log: no plugin asked for it.
+* The worker logs an error of `send`. The plugin has its `ok` already.
 * The worker sends the response to `members`. On an error of the transport it sends the
   failure response `members failed`.
-* A query of a connection that has ended is still performed, and its response goes nowhere.
-  A send of a connection that has ended is still sent: the plugin got its `ok`.
+* The worker still performs a query of a connection that ended, and its response goes
+  nowhere. The worker still sends a send of a connection that ended: the plugin got its `ok`.
 
 **Why one worker.** Two sends at the same time can reach a room in the wrong order. The cost
 of one worker: a send that waits 30 seconds holds each send after it. The 30 seconds are the
@@ -293,17 +301,17 @@ The tests compare parsed JSON, so the order of the fields is not part of the rul
 | `message` and the other sends, full queue | `{"did":"message","success":false,"error":"busy"}` |
 
 * `keys` gives each key with `<plugin_id>.` removed from the front. A key that does not have
-  that prefix is left out; the store never gives one.
+  that prefix is left out. The store never gives one.
 * `members` gives the ids sorted by bytes.
 * A response that is larger than a frame (`MAX_FRAME`, 1 MiB) becomes the failure response
   `response too large`. The router has this rule in its function `reply`. The runtime uses
-  the same function, made visible in the crate, and does not copy it. If a response cannot be
-  encoded at all, `reply` gives a close of the connection.
+  the same function, made visible in the crate, and does not copy it. If the codec cannot
+  encode a response at all, `reply` gives a close of the connection.
 
 ### The order of responses
 
-A plugin gets the responses to its requests in the order of the requests, with one exception:
-a `members` response comes when the homeserver has answered, or at once with `busy`. Responses
+A plugin gets the responses to its requests in the order of the requests, with one exception.
+A `members` response comes when the homeserver answered, or at once with `busy`. Responses
 to later requests can come before it. Each `members` response names its room, and a plugin
 pairs it with its request by the room.
 
@@ -312,15 +320,17 @@ pairs it with its request by the room.
 * A `hello` that ends in a close, at `warn`, with the connection number and the plugin id.
   The pure function `hello_plugin_id(&Input, token) -> Option<(ConnId, String)>` reads the
   input before `decide` takes it: the action is `hello`, and the id is the second parameter.
-  The loop logs when the actions have `CloseConnection` for that connection. The id is text
-  of a peer that did not prove the token. So the log shows it only when it passes
-  `valid_plugin_id`, has at most 64 characters (`char` values) and is not equal to the token, and the log
-  prints it in quotes with control characters escaped. Otherwise the log shows `<invalid>`.
+  The loop logs when the actions have `CloseConnection` for that connection.
+
+  The id is text of a peer that did not prove the token. So the log shows it only when it passes
+  `valid_plugin_id`, has at most 64 characters (`char` values) and is not equal to the token.
+  The log prints it in quotes with control characters escaped. In each other case the log
+  shows `<invalid>`.
 * A dropped Matrix action, an error of the transport, an error of the store, at `warn`. These
   lines name the kind of action and the room. They never print an action, a value or the
   state: those hold message text, property values and the token. They show the first 200
-  characters of the error, in quotes with control characters escaped: an error of the
-  transport can repeat text of a plugin, such as an event id that is not valid.
+  characters of the error, in quotes with control characters escaped. The reason: an error of
+  the transport can repeat text of a plugin, such as an event id that is not valid.
 * The log level comes from the variable `RUST_LOG` of `tracing-subscriber`. The default is
   `info`.
 
@@ -354,6 +364,7 @@ Code 2 tells the operator that a start again will not help.
 No new Kani harness. `valid_token` and the removal of the key prefix are checks of
 a configuration value and of a response. They are not safety rules between plugins. Unit tests
 check them. The limits 64 and 1024 are sizes of queues, with a test for a full Matrix queue.
+
 The router does not change, so the state walk does not change. `docs/verification.md` gets
 the runtime in its list of parts with unit tests only.
 
@@ -384,7 +395,7 @@ The loop counts the waiting sends of each connection, and answers `busy` above a
 * **Cons:** a counter for each connection, which the loop and the worker share.
 * **Reason for Rejection:** not rejected. The maintainer decided on 2027-01-02: build the
   `busy` response now, and build this limit if the `busy` response is not enough. Issue 48
-  keeps it. The sign that it is needed: plugins get `busy` because of another plugin.
+  keeps it. The sign that we need it: plugins get `busy` because of another plugin.
 
 ### Alternative C: The property store in the queue too
 
