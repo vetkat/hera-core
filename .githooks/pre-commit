@@ -1,5 +1,5 @@
 #!/bin/sh
-# Every commit runs the text check. CI runs it again on every pull request.
+# Every commit runs the text check. No CI job runs it yet, so this hook is the only gate.
 # A commit from Claude Code also needs a current review stamp.
 set -e
 if [ -n "$CLAUDECODE" ]; then
