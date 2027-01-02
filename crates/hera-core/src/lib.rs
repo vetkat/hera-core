@@ -47,6 +47,9 @@ pub mod config;
 pub mod input;
 /// The Matrix transport: the rules for events and actions, and the client on `matrix-sdk`.
 pub mod matrix;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod ping_tests;
 /// The router: the function `decide`, which does no I/O.
 pub mod router;
 /// The runtime: the loop that calls the router and performs its actions.

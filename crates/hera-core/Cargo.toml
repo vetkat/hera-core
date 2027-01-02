@@ -27,6 +27,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 hera-rs = { path = "../hera-rs" }
+hera-plugin-ping = { path = "../hera-plugin-ping" }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

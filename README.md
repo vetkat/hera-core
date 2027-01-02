@@ -61,9 +61,10 @@ effects.
 
 ## Subdirectories & System Boundaries
 
-- crates: [crates/README.md](./crates/README.md) - the four crates of the workspace: `hera-proto`
+- crates: [crates/README.md](./crates/README.md) - the five crates of the workspace: `hera-proto`
   (wire protocol), `hera-conn` (the map of connections), `hera-core` (router, property store,
-  plugin socket and the binary `hera`) and `hera-rs` (the plugin SDK for Rust).
+  plugin socket and the binary `hera`), `hera-rs` (the plugin SDK for Rust) and
+  `hera-plugin-ping` (the reference plugin).
 - tools: [tools/README.md](./tools/README.md) - the bash scripts that check the version, the
   changelog and the title of a pull request.
 - docs: design rules, the versioning rules and the verification guide. It holds no source code.

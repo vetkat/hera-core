@@ -1102,6 +1102,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "hera-conn",
+ "hera-plugin-ping",
  "hera-proto",
  "hera-rs",
  "matrix-sdk",
@@ -1109,6 +1110,19 @@ dependencies = [
  "serde",
  "serde_json",
  "socket2",
+ "thiserror 2.0.31",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "hera-plugin-ping"
+version = "0.1.0"
+dependencies = [
+ "hera-proto",
+ "hera-rs",
+ "serde_json",
  "thiserror 2.0.31",
  "tokio",
  "tracing",
