@@ -1,146 +1,148 @@
 # How Kani and Verus work
 
-A plain-language guide to the two formal-methods tools Hera uses, why they're different, and how they
-fit together. For the concrete list of what's actually proven in this repo, see
-[`verification.md`](verification.md).
+This guide explains the two proof tools for Hera: what each one does, how they differ, and where
+Hera uses them. [`verification.md`](verification.md) lists what this repository proves today.
 
-## The one-sentence version
+## The short version
 
-- **Tests** check that your code is correct for the *examples you wrote*.
-- **Kani** checks that your code can't panic / can't violate an assertion for *every input up to a size
-  bound* — automatically, by trying all of them symbolically.
-- **Verus** checks that your code meets a *specification you write* for *every input, unbounded* — by
-  translating proof obligations to a theorem prover.
+- A test checks your code for the examples that you wrote.
+- Kani checks that your code cannot panic or break an assertion, for each input up to a size
+  bound. It does this automatically.
+- Verus checks that your code meets a specification that you write, for each input of any size.
+  It turns the specification into formulas for a theorem prover.
 
-Tests sample the input space; formal methods cover it.
+A test samples the inputs. A proof tool covers them.
 
----
+## Kani: bounded model checking
 
-## Kani — bounded model checking
+Kani explores all executions of Rust code over symbolic inputs, up to a bound. It is the easier
+tool to start with. You write a function that looks like a test, and Kani does the rest.
 
-**What it is:** a tool that proves the absence of certain bugs in Rust by exploring *all* executions
-over symbolic inputs, up to a bound. It's the easier of the two to adopt — you write something that
-looks like a test, and Kani does the rest.
+How it works:
 
-**How it works under the hood:**
+1. You mark a harness with `#[kani::proof]`. You make inputs with `kani::any()`. Such an input
+   stands for each possible value of its type at the same time.
+2. Kani compiles your code, and all the code that it calls, and gives the result to CBMC. CBMC is
+   a model checker. It writes the question "can any execution reach a bad state?" as one large
+   SAT/SMT formula.
+3. The solver proves that no execution fails (`VERIFICATION SUCCESSFUL`), or it finds one that
+   fails. Then it gives you a counterexample: the exact bytes that break the code.
 
-1. You mark a harness with `#[kani::proof]` and create *nondeterministic* inputs with `kani::any()` —
-   think "a value that is simultaneously every possible value of its type."
-2. Kani compiles your code (and everything it calls) to an intermediate form and hands it to **CBMC**,
-   a model checker, which encodes "could any execution reach a bad state?" as a giant **SAT/SMT**
-   formula.
-3. The solver either proves no execution fails (**VERIFICATION SUCCESSFUL**) or finds one that does and
-   hands back a **concrete counterexample** (the exact bytes that break it).
-
-**What it checks automatically** (no spec needed): no panics, no arithmetic overflow, no out-of-bounds
-indexing, no failed `assert!`, and `unreachable` code really is unreachable.
-
-**The building blocks:**
+Kani checks these things with no specification from you: no panic, no arithmetic overflow, no
+index out of bounds, no failed `assert!`, and no reachable `unreachable` code.
 
 | Construct | Meaning |
 |---|---|
-| `kani::any::<T>()` | a symbolic value — Kani considers all of them at once |
-| `kani::assume(cond)` | constrain the symbolic input (only explore cases where `cond` holds) |
-| `assert!(cond)` | a property Kani must prove holds on every explored path |
-| `#[kani::unwind(n)]` | unroll loops `n` times — **this is the "bound"** |
-| `kani::cover!(cond)` | check that some path *can* reach `cond` (a reachability/sanity check) |
+| `kani::any::<T>()` | A symbolic value. Kani considers all values of `T` at once. |
+| `kani::assume(cond)` | A limit on the symbolic input. Kani explores only the cases where `cond` holds. |
+| `assert!(cond)` | A property that Kani must prove on each path. |
+| `#[kani::unwind(n)]` | Unroll each loop `n` times. This is the bound. |
+| `kani::cover!(cond)` | A check that some path can reach `cond`. |
 
-**The catch — "bounded":** Kani only explores loops/inputs up to the bound you give. A proof with
-`#[kani::unwind(8)]` over an 8-byte buffer says "correct for all inputs in that envelope," not "for all
-inputs ever." You choose bounds big enough to exercise every branch. For Hera's framing codec the logic
-is uniform in length, so small bounds cover all the real behaviour.
+Kani has two limits.
 
-**The other catch — cost:** CBMC reasons about *everything* the code touches, including the heap. Code
-that allocates and manipulates `String`/`Vec` or calls things like `to_string`/`parse`/`from_utf8` over
-symbolic data produces enormous formulas and may never finish. **This bit us directly:** the original
-round-trip proof through the `String`-returning `decode_frame` ran 11+ minutes and timed out. The fix
-was to extract `frame_bounds` — an *allocation-free* core that returns indices — and verify that
-instead; the proofs then run in seconds. **Lesson: give Kani pure, allocation-light functions.**
+The first limit is the bound. Kani explores loops and inputs only up to the bound that you give.
+A proof with `#[kani::unwind(8)]` over a buffer of 8 bytes holds for all inputs of that size, not
+for all inputs. You choose a bound that is large enough to reach each branch. The logic of Hera's
+framing codec does not depend on the length, so small bounds reach all of its behavior.
 
-**Running it:**
+The second limit is cost. CBMC reasons about all that the code touches, and that includes the
+heap. Code that builds a `String` or a `Vec`, or that calls `to_string`, `parse` or `from_utf8` on
+symbolic data, gives very large formulas. The solver may never finish. Hera met this limit twice:
+
+- The first round-trip proof went through `decode_frame`, which returns a `String`. It ran for
+  more than 11 minutes and timed out. The fix was `frame_bounds`, a function that allocates
+  nothing and returns indices. Its proofs run in seconds.
+- Kani gave no result in 12 minutes on parts of the router's `decide`, which works on `String`,
+  `BTreeMap` and `serde_json::Value`.
+
+So give Kani small functions that allocate little.
+
+To run it:
 
 ```sh
 cargo install --locked kani-verifier   # needs a current Rust; Kani then uses its own toolchain
 cargo-kani setup                        # downloads CBMC + Kani's compiler (~1 GB)
-cargo kani -p hera-proto                # run all proofs
+cargo kani -p hera-proto -p hera-core   # run all proofs
 cargo kani -p hera-proto --harness <name>
 ```
 
----
+## Verus: deductive verification
 
-## Verus — deductive verification
+Verus proves that a Rust program meets a specification that you write, for all inputs, with no
+size bound. It can do more than Kani and it asks more of you. It can prove that a function gives
+the right result and that a data structure keeps its invariants. You must help it with
+annotations.
 
-**What it is:** a tool that proves a Rust program meets a **specification you write**, for *all* inputs
-with *no size bound*. It's more powerful and more demanding than Kani: it can prove full functional
-correctness and data-structure invariants, but you have to help it with annotations.
+How it works:
 
-**How it works under the hood:**
-
-1. You annotate functions with a **contract**: `requires` (what must be true on entry) and `ensures`
-   (what you promise on exit). Loops get `invariant`s (what stays true each iteration).
-2. Verus translates each function plus its contract into **verification conditions** — logical formulas
-   that say "if the preconditions hold, the postconditions follow."
-3. It discharges those formulas with an **SMT solver (Z3)**. If Z3 proves them, the function is verified
-   for every input, unbounded. If not, Verus points at the assertion or post-condition it couldn't
-   prove (no concrete counterexample like Kani — it tells you what it *couldn't* establish).
-
-**The building blocks:**
+1. You give a function a contract. `requires` states what must be true on entry. `ensures` states
+   what the function promises on exit. A loop gets an `invariant`, which stays true in each
+   iteration.
+2. Verus turns each function and its contract into verification conditions. These are formulas
+   that say: if the preconditions hold, the postconditions follow.
+3. An SMT solver, Z3, tries to prove the formulas. If it can, the function is verified for each
+   input of any size. If it cannot, Verus points at the assertion or postcondition that it could
+   not prove. It gives no counterexample.
 
 | Construct | Meaning |
 |---|---|
-| `requires P` | precondition — callers must guarantee `P` |
-| `ensures Q` | postcondition — the function guarantees `Q` on return |
-| `invariant I` | a loop invariant — true before and after every iteration |
-| `spec fn` | a pure *specification* function — math, not runtime code; used inside contracts |
-| `proof fn` / `assert(P) by { … }` | proof-only code that helps Z3 along; **erased at compile time** |
-| `ghost` / `tracked` | values that exist only for the proof, not at runtime |
+| `requires P` | A precondition. Callers must guarantee `P`. |
+| `ensures Q` | A postcondition. The function guarantees `Q` on return. |
+| `invariant I` | A loop invariant. It is true before and after each iteration. |
+| `spec fn` | A specification function. It is mathematics for contracts, not code that runs. |
+| `proof fn`, `assert(P) by { … }` | Code that only helps Z3. The compiler removes it. |
+| `ghost`, `tracked` | Values that exist only for the proof, not when the program runs. |
 
-**The power:** because it's deductive (not "try all inputs up to N"), Verus proves things Kani
-fundamentally can't express as a bounded check — e.g. "this function returns a sorted list **for inputs
-of any length**," or "this invariant holds across **every** state transition of a state machine." That's
-exactly the shape of Hera's router invariants (see below).
+Verus can prove things that Kani cannot state as a bounded check. Two examples: "this function
+returns a sorted list for inputs of any length", and "this invariant holds across each state
+change of a state machine". The rules of Hera's router about its connections have the second
+form.
 
-**The cost:** Verus verifies a **subset** of Rust and expects code written in a verification-friendly
-style. Retrofitting it onto existing code usually means adding `spec` functions, contracts, and
-sometimes restructuring so Z3 can follow the reasoning. It's a real engineering investment and a
-learning curve — the payoff is unbounded, specification-level guarantees.
+Verus has a cost. It verifies a subset of Rust. To use it on existing code, you usually add
+`spec` functions and contracts, and you sometimes change the code so that Z3 can follow the
+reasoning. That takes time to learn and to do.
 
----
+## Kani and Verus side by side
 
-## Kani vs Verus at a glance
-
-| | **Kani** | **Verus** |
+| | Kani | Verus |
 |---|---|---|
-| Style | Bounded model checking (try all inputs ≤ N) | Deductive proof (SMT) |
-| Coverage | All inputs **up to a bound** | All inputs, **unbounded** |
-| You write | A harness with symbolic inputs (test-like) | Contracts: `requires`/`ensures`/`invariant` |
-| Effort | Low — mostly automatic | Higher — you guide the proof |
-| Best at | Panic-freedom, overflow, assertions, memory safety | Functional correctness, invariants, state machines |
-| On failure | Concrete counterexample | "couldn't prove X" |
-| Backend | CBMC + SAT/SMT | Z3 (SMT) |
-| Watch out for | Heap/`String`/`Vec` blow up the solver; bound must cover all branches | Annotation burden; restricted Rust subset |
+| Method | Bounded model checking: all inputs up to a size | Deductive proof with an SMT solver |
+| Coverage | All inputs up to a bound | All inputs, with no bound |
+| You write | A harness with symbolic inputs, like a test | Contracts: `requires`, `ensures`, `invariant` |
+| Effort | Low. Most of the work is automatic. | Higher. You guide the proof. |
+| Good for | No panic, no overflow, assertions, memory safety | Correct results, invariants, state machines |
+| When it fails | A counterexample | "Could not prove X" |
+| Solver | CBMC with SAT/SMT | Z3 (SMT) |
+| Limits | Heap data, `String` and `Vec` can stop the solver. The bound must reach each branch. | Annotations to write. A subset of Rust. |
 
-**Rule of thumb:** reach for **Kani** to cheaply rule out crashes/UB on a pure function; reach for
-**Verus** when you need to prove a function *does the right thing* or that an invariant holds for all
-time. They're complementary, not competing.
-
----
+Use Kani to rule out crashes in a small function at a low cost. Use Verus when you must prove
+that a function gives the right result, or that an invariant always holds. The two tools do
+different work, and a project can use both.
 
 ## How Hera uses them
 
-- **`hera-proto` framing codec → Kani.** A pure byte function; Kani proves round-trip, streaming-split,
-  prefix-incompleteness, error handling, and panic-freedom. Already live and CI-gated.
-- **`hera-core` router → planned (Verus, with a Kani fallback).** The pure `decide` function carries two
-  safety invariants — **property-key namespacing** (a plugin can only touch `<plugin_id>.*` keys) and
-  **admin gating** (no `admin_only` command dispatched to a non-admin). These are *all-states*
-  properties, which is Verus's sweet spot — so they're added once the router logic exists (after tasks
-  T7/T8). If Verus proves disproportionately heavy on the collection-rich router, the same invariants
-  can be expressed as Kani harnesses over the pure `decide` (a tractable target, like `frame_bounds`);
-  the spec permits either. The decision is recorded in [`verification.md`](verification.md) when made.
+- The framing codec of `hera-proto` uses Kani. The codec is a function on bytes. Kani proves the
+  round trip, the split of a stream into frames, that a part of a frame gives no frame, the
+  errors, and that the code does not panic. The `kani` job in CI runs these proofs on each pull
+  request.
+- The safety rules of `hera-core` use Kani on small functions. Each rule that Kani can check is
+  a function of its own on bytes, `bool`, integers or short text: the token rule, the key
+  namespace of a plugin, admin gating, the size rule of the first frame, the age rule and the
+  link rule.
+- A test checks that the router uses those functions. The test
+  `the_safety_rules_hold_in_every_reachable_state` runs `decide` in each state that a fixed list
+  of inputs can reach, and checks ten rules after each step. It is a test, not a proof.
+- The steps on the router's map of connections use Verus. The crate `hera-conn` has four
+  functions: connect, disconnect, claim a plugin id, and forget closed connections. Verus proves
+  for any number of connections that each one changes only the connections that it names, and
+  that no two connections get the same plugin id. Kani gave no result on these rules.
 
-## Going deeper
+[`verification.md`](verification.md) has the list of each rule and how it is checked.
 
-- Kani — <https://model-checking.github.io/kani/>
-- Verus — <https://verus-lang.github.io/verus/guide/>
-- Both are best learned by running them: change an `assert!` so it's false and watch Kani hand you the
-  counterexample; weaken an `ensures` and watch Verus complain.
+## More to read
+
+- Kani: <https://model-checking.github.io/kani/>
+- Verus: <https://verus-lang.github.io/verus/guide/>
+- The fastest way to learn both is to run them. Make an `assert!` false and look at the
+  counterexample from Kani. Make an `ensures` weaker and look at what Verus reports.

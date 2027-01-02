@@ -38,17 +38,32 @@ No `unwrap()` / `expect()` / `panic!()` / `todo!()` / `unimplemented!()` in non-
 `deny`-level clippy lints in the workspace `Cargo.toml`. Fallible operations return `Result` / `Option`.
 `unsafe` is forbidden workspace-wide.
 
-## Formal verification (Verus + Kani)
+## Formal verification (Kani, with a test over the reachable states)
 
 Verification is a first-class deliverable on the pure parts, alongside unit tests — do it whenever a
-task touches these, even if the issue text is terse:
+task touches these, even if the issue text is terse. [`docs/verification.md`](docs/verification.md)
+lists each rule and how it is checked; keep it true.
 
-- **`hera-proto` codec** → Kani harnesses: round-trip (`decode(encode(x)) == x`) and panic-freedom over
-  bounded inputs. Place proofs behind `#[cfg(kani)]`. Run `cargo kani` if available; otherwise CI runs it.
-- **Router / state** → invariants for **property-key namespacing** (a plugin can only touch
-  `<plugin_id>.*` keys) and **admin gating** (no `admin_only` command dispatched to a non-admin).
-  Express as Verus pre/post-conditions, or — if Verus on async/effectful code is impractical — as Kani
-  harnesses over the pure `decide`. Record the choice in `docs/verification.md`.
+- **`hera-proto` codec** → Kani harnesses: round-trip (`frame_bounds` finds back what `encode_frame`
+  wrote) and panic-freedom over bounded inputs.
+- **Router, socket and transport rules** → Kani cannot finish on `decide` itself (`String`,
+  `BTreeMap`, `serde_json`). So put a safety rule in a small function on bytes, `bool`, integers or
+  short text, and prove that function with Kani. Examples: property-key namespacing
+  (`valid_plugin_id`, `namespaced_key`), admin gating (`command_verdict`), the token rule
+  (`token_accepted`).
+- **The use of those functions in `decide`** → the test
+  `the_safety_rules_hold_in_every_reachable_state` runs `decide` in every state that its list of
+  inputs can reach, and checks the safety rules after each step. Add a new kind of `Input` to its
+  list, and a new safety rule about the connections to its checks. It is a test, not a proof: say
+  so when you describe it.
+- Place proofs in a module `proofs` behind `#[cfg(kani)]`, in the file of the function. Run
+  `cargo kani -p hera-proto -p hera-core` if Kani is available; otherwise CI runs it. Raise the
+  expected number of harnesses in `.github/workflows/verify.yml` when you add one.
+- Check each new proof and each new rule of the state walk once with a wrong version of the code:
+  it must fail.
+- **The map of connections** → Verus, in the crate `hera-conn`. Change that map only through the
+  functions of `hera-conn`. A new step on the map goes into that crate with a proof. Do not use
+  `assume`, `admit` or `external_body` there.
 
 ## Definition of done (per task)
 
@@ -84,7 +99,8 @@ goes through this cycle:
    and give the open findings to the maintainer. The PR says what the review changed and what is
    still open.
 3. **Plan:** the superpowers skill `writing-plans` turns the reviewed spec into a plan, in
-   `docs/superpowers/plans/`, with the date and the subject in the file name.
+   `docs/superpowers/plans/`, with the date and the subject in the file name. The design links
+   to the plan and holds no list of files or steps of its own.
 4. **Build:** follow the plan task by task, with TDD.
 
 The rules:

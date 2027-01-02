@@ -4,6 +4,7 @@ use crate::store::locked;
 use crate::traits::PluginSocket;
 use hera_proto::frame::{frame_bounds, FrameError, MAX_SIZE_DIGITS};
 use hera_proto::message::Request;
+use socket2::{SockRef, TcpKeepalive};
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
@@ -11,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Semaphore};
 use tokio::time::{sleep_until, timeout, Instant};
 
@@ -33,6 +34,15 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most bytes of the payload of the first frame of a connection. The first frame is a
 /// `hello`: a token, a plugin id and a version.
 const MAX_FIRST_FRAME: usize = 4096;
+
+/// TCP keepalive: the time without traffic after which the system starts to probe the peer.
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
+
+/// TCP keepalive: the time between two probes.
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+
+/// TCP keepalive: the number of probes without an answer after which the connection ends.
+const KEEPALIVE_PROBES: u32 = 3;
 
 /// The most bytes that one read takes from a plugin.
 const READ_CHUNK: usize = 8192;
@@ -73,7 +83,7 @@ impl FrameReader {
     fn next_request(&mut self) -> Result<Option<Request>, ReadError> {
         match frame_bounds(&self.buf)? {
             Some((start, end)) => {
-                if !self.gave_request && end - start > MAX_FIRST_FRAME {
+                if !self.gave_request && first_frame_too_large(Some(end - start), 0) {
                     return Err(ReadError::FirstFrameTooLarge);
                 }
                 let request: Option<Request> = self
@@ -100,12 +110,51 @@ impl FrameReader {
                 // more bytes and no complete frame, the first frame is too large, however the
                 // peer split it. The complete frame is checked above, so the answer is the same
                 // for each split.
-                if !self.gave_request && self.buf.len() > MAX_SIZE_DIGITS + MAX_FIRST_FRAME {
+                if !self.gave_request && first_frame_too_large(None, self.buf.len()) {
                     return Err(ReadError::FirstFrameTooLarge);
                 }
                 Ok(None)
             }
         }
+    }
+}
+
+/// Turns on TCP keepalive for a plugin connection.
+///
+/// A plugin can be silent for days, so the core cannot end a connection for silence. But when
+/// the machine or the network of a plugin fails, no byte tells the core, and the dead connection
+/// would keep its plugin id for ever. With keepalive the system probes a connection that is
+/// silent for [`KEEPALIVE_IDLE`], and ends it after [`KEEPALIVE_PROBES`] probes without an
+/// answer: the read of the connection task then fails, at most about one minute after the peer
+/// is gone. A plugin needs to do nothing for this; its system answers the probes.
+///
+/// An error is logged and not returned: the connection works without keepalive.
+fn keep_alive(stream: &TcpStream) {
+    let keepalive = TcpKeepalive::new()
+        .with_time(KEEPALIVE_IDLE)
+        .with_interval(KEEPALIVE_INTERVAL)
+        .with_retries(KEEPALIVE_PROBES);
+    if let Err(error) = SockRef::from(stream).set_tcp_keepalive(&keepalive) {
+        tracing::warn!(%error, "cannot turn on keepalive for a plugin connection");
+    }
+}
+
+/// The size rule for the first frame of a connection.
+///
+/// `complete`: the size of the payload, when the buffer starts with a complete frame; `buffered`
+/// is then not used. If not, `buffered` is the number of bytes in the buffer, without line ends
+/// at its front: they are the start of one frame.
+///
+/// A complete frame is too large when its payload is over [`MAX_FIRST_FRAME`]. A frame that is
+/// not complete is too large when the buffer holds more bytes than the largest frame that is
+/// accepted: [`MAX_SIZE_DIGITS`] digits and [`MAX_FIRST_FRAME`] bytes. Kani proves that the
+/// second rule never refuses a part of a frame that the first rule accepts
+/// (`proofs::no_part_of_an_accepted_first_frame_is_refused`). So the answer for a frame does
+/// not depend on how the peer splits it.
+fn first_frame_too_large(complete: Option<usize>, buffered: usize) -> bool {
+    match complete {
+        Some(payload) => payload > MAX_FIRST_FRAME,
+        None => buffered > MAX_SIZE_DIGITS + MAX_FIRST_FRAME,
     }
 }
 
@@ -235,12 +284,16 @@ impl SocketServer {
     pub async fn run(self, listener: TcpListener) {
         // This function only joins the listener to the loop, so that the tests of the loop need
         // no real socket.
-        self.accept_loop(|| async { listener.accept().await.map(|(stream, _address)| stream) })
-            .await;
+        self.accept_loop(|| async {
+            let (stream, _address) = listener.accept().await?;
+            keep_alive(&stream);
+            Ok(stream)
+        })
+        .await;
     }
 
     /// The accept loop, over any source of connections. `accept` gives the next connection.
-    async fn accept_loop<S, F, Fut>(self, mut accept: F)
+    pub(crate) async fn accept_loop<S, F, Fut>(self, mut accept: F)
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
         F: FnMut() -> Fut,
@@ -376,6 +429,28 @@ impl SocketServer {
                     return Cause::NoFirstRequest;
                 }
             }
+        }
+    }
+}
+
+// Run with `cargo kani -p hera-core` (see docs/verification.md).
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// A frame has `digits` bytes of size and `payload` bytes of payload. If the complete frame
+    /// is accepted, no shorter part of it is refused: each number of bytes below its length.
+    /// And a complete frame is refused exactly when its payload is over the limit.
+    #[kani::proof]
+    fn no_part_of_an_accepted_first_frame_is_refused() {
+        let (digits, payload, part): (usize, usize, usize) =
+            (kani::any(), kani::any(), kani::any());
+        kani::assume((1..=MAX_SIZE_DIGITS).contains(&digits));
+        kani::assume(payload <= hera_proto::frame::MAX_FRAME);
+        assert!(first_frame_too_large(Some(payload), part) == (payload > MAX_FIRST_FRAME));
+        kani::assume(part < digits + payload);
+        if !first_frame_too_large(Some(payload), 0) {
+            assert!(!first_frame_too_large(None, part));
         }
     }
 }

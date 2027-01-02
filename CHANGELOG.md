@@ -11,6 +11,19 @@ An entry describes a change that a plugin author or an operator of the bot can s
 
 ### Added
 
+- The binary `hera`. It reads its configuration from the environment variables `HERA_*`, and
+  joins the router, the plugin socket, the Matrix transport and the property store. The
+  [README](README.md#run-the-bot) lists the variables.
+- The plugin token must have 32 to 1024 printable ASCII characters, with no space, quote or
+  backslash.
+- The responses to `property`: `value` for `get` (`null` when the key does not exist), `keys`
+  for `keys`, without the plugin id in front. A store error gives the failure `store error`.
+- The response to `members` has the fields `members`, sorted, and `room`. It can come after the
+  responses to later requests: pair it with the request by `room`. The failures are
+  `members failed` and `busy`.
+- The response `ok` to `message`, `message_formatted`, `reply`, `react` and `redact` means that
+  the bot accepted the send. It does not mean that the send reached the room. While 64 sends
+  wait for the homeserver, the response is the failure `busy`, and the plugin can try again.
 - `hera-proto`: the DaZeus-style `[ascii-size]{json}` framing codec. Kani proves that the codec
   never panics and that a frame survives a round trip
   ([verification](docs/verification.md)).
@@ -27,16 +40,16 @@ An entry describes a change that a plugin author or an operator of the bot can s
   each key under `<plugin_id>.`, so a plugin reaches only its own keys. A key must not be empty.
   A string value is stored as it is, and any other JSON value as its JSON text.
 - `hera-core`: the property store, with a SQLite implementation and an in-memory one for tests.
-  Plugin requests do not reach it yet. Listing keys by prefix compares byte for byte: `_`, `%` and
+  Listing keys by prefix compares byte for byte: `_`, `%` and
   letter case have no special meaning.
-- `hera-core`: the plugin socket server. It accepts TCP connections and reads frames; nothing
-  starts it yet. A connection ends when the peer sends bytes that are not a frame with a request,
+- `hera-core`: the plugin socket server. It accepts TCP connections and reads frames.
+  A connection ends when the peer sends bytes that are not a frame with a request,
   when the size of a frame has more than 7 digits, when the plugin does not take a frame
   within 10 seconds, or when 256 frames wait for the plugin. A close by the core drops the frames
   that still wait.
 
-- `hera-core`: the Matrix transport, on `matrix-sdk` with end-to-end encryption. Nothing starts
-  it yet. The bot has no password: it uses a user id, a device id and an access token that the
+- `hera-core`: the Matrix transport, on `matrix-sdk` with end-to-end encryption.
+  The bot has no password: it uses a user id, a device id and an access token that the
   operator gets with one manual login, and a passphrase for its store. It ignores its own
   events, events whose time stamp differs more than 120 seconds from the clock, edits, and
   messages that are not plain text (`m.text`). So it does not answer old commands after a long
@@ -44,6 +57,12 @@ An entry describes a change that a plugin author or an operator of the bot can s
 
 ### Changed
 
+- The core has a new crate, `hera-conn`, with the steps on the map of plugin connections. Verus
+  proves them. The build of the core now needs the crate `vstd` and five more crates of the
+  Verus project. Nothing changes for a plugin.
+- The plugin socket turns on TCP keepalive for each plugin connection. When the machine or the
+  network of a plugin fails, the core ends the connection after about one minute, and the
+  plugin id is free again. A plugin needs to do nothing for this.
 - The plugin socket has limits for a peer that has not made a request
   ([design](docs/designs/protocol-hardening.md)). A plugin must send its `hello` within
   10 seconds after it connects, and the `hello` frame can have a payload of at most 4096 bytes.

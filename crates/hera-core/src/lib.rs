@@ -1,27 +1,52 @@
-//! Hera core daemon: Matrix transport, plugin socket server, KV property store, and the pure
-//! command/event router.
+//! The core of Hera, a bot for Matrix. Plugins are separate processes that connect to the core.
 //!
-//! The heart is the pure decision function in [`router`] —
-//! `decide(&mut RouterState, Input) -> Vec<Action>` — which performs **no I/O**; all effects sit
-//! behind injected traits (SUPER). Its safety invariants (property-key namespacing, admin gating)
-//! are slated for formal verification once the router logic lands — see the `hera-proto` crate's
-//! verification docs for the approach already applied to the framing codec.
+//! The crate has four parts, and a runtime that joins them:
+//!
+//! - [`router`] decides. `decide(&mut RouterState, Input) -> Vec<Action>` takes the state and one
+//!   input, changes the state, and returns the actions for the runtime. It does no I/O.
+//! - [`socket`] is the TCP server that plugins connect to.
+//! - [`matrix`] is the Matrix transport, on `matrix-sdk`.
+//! - [`store`] is the property store: a key-value store for plugins, on SQLite.
+//!
+//! - [`runtime`] is the loop: it calls `decide` for each input and performs each action.
+//!   [`config`] reads the configuration from environment variables. The binary `hera` builds
+//!   the real parts and runs the loop.
+//!
+//! The effects are behind the traits in [`traits`]. The binary gives the real implementations,
+//! and the tests give implementations in memory.
+//!
+//! # How the safety rules are checked
+//!
+//! Kani proves the rules that fit in a small function: the token rule of `hello`, the key
+//! namespace of a plugin, admin gating, the size rule of the first frame, the age rule for
+//! events and the rule for link events. A test runs `decide` in each state that a fixed list of
+//! inputs can reach, and checks ten rules after each step. It is a test, not a proof.
+//!
+//! Verus proves the steps on the map of connections, in the crate `hera_conn`: connect,
+//! disconnect, the claim of a plugin id in `hello`, and the removal of closed connections.
+//!
+//! The `hera-proto` crate has the page with the list of each rule and how it is checked
+//! (`hera_proto::verification`), and a guide to the proof tools (`hera_proto::formal_methods`).
 #![deny(missing_docs)]
 // The futures of `matrix-sdk` are deep types. To prove that one is `Send`, which a task needs, the
 // compiler needs more than its default limit.
 #![recursion_limit = "256"]
 
-/// Effects the router emits for the host to perform.
+/// The actions that the router returns for the runtime to perform.
 pub mod action;
-/// Events fed into the router.
+/// The configuration of the bot, from environment variables.
+pub mod config;
+/// The inputs of the router.
 pub mod input;
 /// The Matrix transport: the rules for events and actions, and the client on `matrix-sdk`.
 pub mod matrix;
-/// The pure command/event decision function.
+/// The router: the function `decide`, which does no I/O.
 pub mod router;
+/// The runtime: the loop that calls the router and performs its actions.
+pub mod runtime;
 /// The plugin socket: the TCP server that plugins connect to.
 pub mod socket;
-/// The router's mutable state types.
+/// The state of the router.
 pub mod state;
 /// The property store: a SQLite implementation and an in-memory one.
 pub mod store;

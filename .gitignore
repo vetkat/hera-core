@@ -3,3 +3,7 @@
 *.sqlite
 *.sqlite-*
 .env
+
+# Reports that the EGM review plugin writes; the reviewed design and the pull request are the record.
+goldfish_review_report.md
+concepts_brief.md

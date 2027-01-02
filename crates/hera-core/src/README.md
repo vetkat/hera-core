@@ -10,22 +10,27 @@ of these itself. `state.rs`, `input.rs` and `action.rs` hold the types.
 
 `traits.rs` holds the trait `PropertyStore`, the key-value store for the state of plugins.
 `store.rs` holds its two implementations: `SqliteStore` for production and `MemStore` for tests.
-Nothing connects the store to the router yet.
+The runtime performs the store actions of the router on it.
 
 `socket.rs` holds the plugin socket. `SocketServer` accepts TCP connections, gives each a number,
 turns the bytes of a plugin into `Input` values and sends them into a channel. `Writers` is the
 table of open connections; it implements the trait `PluginSocket` of `traits.rs`, which the
-runtime will use to send a frame to a plugin or to close a connection. Nothing connects the socket
-to the router yet.
+runtime uses to send a frame to a plugin or to close a connection.
 
 `matrix.rs` holds the Matrix transport. `MatrixClient` is one device of the Matrix account of the
 bot, on the crate `matrix-sdk`. It turns the events of Matrix into `Input` values and sends them
 into a channel, and it implements the trait `MatrixTransport` of `traits.rs`, which the runtime
-will use to send to a room and to look up the members of one. `FakeMatrix` in `traits.rs` is the
-implementation for tests. Nothing connects the transport to the router yet.
+uses to send to a room and to look up the members of one. `FakeMatrix` in `traits.rs` is the
+implementation for tests.
 
-Only the runtime is not in this directory yet. The task T12 in
-[ROADMAP.md](../../../ROADMAP.md) adds it. The designs are in
+`runtime.rs` holds the loop. `run` owns the router state: for each input it calls `decide` and
+performs each action. It waits for the property store. Sends to Matrix and member queries go
+into a queue of 64 entries, and one worker performs them in order, so the loop never waits for
+the homeserver. `config.rs` reads the configuration from environment variables. `main.rs` is
+the binary `hera`: it builds the real parts and runs them until SIGINT, SIGTERM or the end of
+one part. No test runs `main.rs`.
+
+The designs are in [docs/designs/runtime.md](../../../docs/designs/runtime.md),
 [docs/designs/property-store.md](../../../docs/designs/property-store.md),
 [docs/designs/plugin-socket.md](../../../docs/designs/plugin-socket.md),
 [docs/designs/matrix-transport.md](../../../docs/designs/matrix-transport.md) and
@@ -35,7 +40,7 @@ Only the runtime is not in this directory yet. The task T12 in
 
 `lib.rs`
 
-- `pub mod action`, `pub mod input`, `pub mod matrix`, `pub mod router`, `pub mod socket`,
+- `pub mod action`, `pub mod config`, `pub mod input`, `pub mod matrix`, `pub mod router`, `pub mod runtime`, `pub mod socket`,
   `pub mod state`, `pub mod store`, `pub mod traits`. The crate root re-exports nothing.
 
 `router.rs`
@@ -57,7 +62,7 @@ Only the runtime is not in this directory yet. The task T12 in
 
 `action.rs`
 
-- `pub enum Action { ToPlugin(ConnId, Vec<u8>), Matrix(MatrixAction), Property { conn, did, op }, MembersQuery { conn, did, room }, CloseConnection(ConnId) }`
+- `pub enum Action { ToPlugin(ConnId, Vec<u8>), Matrix(MatrixAction), Send { conn, did, action }, Property { conn, did, op }, MembersQuery { conn, did, room }, CloseConnection(ConnId) }`
 - `pub enum MatrixAction { Message { room, body }, MessageFormatted { room, plain, html }, Reply { room, in_reply_to, body }, React { room, target, emoji }, Redact { room, target, reason } }`
 - `pub enum PropertyOp { Get { key }, Set { key, value }, Delete { key }, Keys { prefix } }`
 
@@ -114,7 +119,7 @@ Requests that a plugin can send. `decide_hello` handles `hello`, `decide_command
 | `hello` | token, plugin id | Authenticates the connection. |
 | `subscribe`, `unsubscribe` | event names | Changes the subscriptions of the connection. |
 | `command` | keyword, optional `{admin_only, rooms}` | Registers a command keyword. |
-| `message` | room, body | `MatrixAction::Message` |
+| `message` | room, body | `Action::Send` with `MatrixAction::Message`. The caller sends the response, as for each send below. |
 | `message_formatted` | room, plain, html | `MatrixAction::MessageFormatted` |
 | `reply` | room, event id, body | `MatrixAction::Reply` |
 | `react` | room, event id, emoji | `MatrixAction::React` |
@@ -129,7 +134,37 @@ Requests that a plugin can send. `decide_hello` handles `hello`, `decide_command
 Events that the router sends to plugins: `MESSAGE`, `REACTION`, `REDACTION`, `COMMAND`, `CONNECT`
 and `DISCONNECT`.
 
+`config.rs`
+
+- `pub struct Config { matrix, plugin_token, property_db, listen_addr, admins, rooms, command_prefix }`.
+  Its `Debug` text shows no secret.
+  - `Config::from_env() -> Result<Config, ConfigError>` reads the environment of the process.
+  - `Config::from_lookup(get) -> Result<Config, ConfigError>` is the same over a function, with
+    no I/O.
+  - `warnings(&self) -> Vec<String>`: the texts for an empty list of rooms, an empty command
+    prefix and a listen address that is not loopback.
+  - `router_state(&self) -> RouterState`: the state that the router starts with.
+- `pub enum Lookup { Absent, NotText, Value(String) }`
+- `pub enum ConfigError { Missing(name), NotText(name), Invalid(name, reason) }`. Its text names
+  the variable and shows no value.
+
+`runtime.rs`
+
+- `pub struct Effects { socket, matrix, store }`: the three effect traits, each in an `Arc`.
+- `pub async fn run(state: RouterState, inbound: mpsc::Receiver<Input>, effects: Effects)`. It
+  returns when `inbound` is closed and the Matrix worker has done what was in its queue. It
+  starts no task.
+
 ## Invariants
+
+The router changes the map of connections only through `hera_conn::connect`, `disconnect`,
+`claim` and `forget`, which have a Verus proof. Do not write to `state.connections` in another
+way.
+
+How each rule is checked, by a Kani proof, by the test over every reachable state of the router
+or by a unit test, is in [`docs/verification.md`](../../../docs/verification.md). When you change
+a rule here, keep its proof or its test, and add a new kind of `Input` to the list of inputs of
+`the_safety_rules_hold_in_every_reachable_state`.
 
 - Before a correct `hello`, every other request closes the connection (`decide_request`).
 - When `decide` returns `CloseConnection` for a connection, that connection is no longer in the
@@ -225,8 +260,11 @@ Known limits. The code does not check these:
 
 - A plugin cannot connect again while the core still holds its old connection. When a plugin
   process ends, the core sees the end of the connection at once. When the machine or the
-  network of the plugin fails, the core can hold the dead connection for a long time: nothing
-  ends a connection that said `hello` and is silent. The plugin is locked out for that time.
+  network of the plugin fails, TCP keepalive ends the dead connection: the system probes a
+  connection after 30 seconds without traffic, and ends it after 3 probes, 10 seconds apart,
+  without an answer. So the plugin is locked out for about one minute. Keepalive does not see
+  a plugin process that is alive and does nothing, and it does not see a dead plugin behind a
+  proxy that answers the probes.
 - A `hello` that is refused because its plugin id is in use gets no response, as each refused
   `hello`: the connection closes. The router cannot log; the runtime must report it.
 - An entry of `RouterState::rooms` that is not a room id, such as an alias, matches no room, and
@@ -238,7 +276,8 @@ Known limits. The code does not check these:
 - The small size limit ends when the first request is read, not when the router accepts it. A
   peer without the token can send a small request and a frame of 1 MiB behind it, before the
   close of the router arrives.
-- A connection that said `hello` can be silent for ever. Nothing ends it.
+- A connection that said `hello` can be silent for ever, while its machine answers the
+  keepalive probes. Nothing in the protocol ends it.
 - A connection that waits to give `PluginConnected` to a full channel holds its place with no
   time limit.
 - A message that the bot can decrypt only later gives no input, and neither does one that it
@@ -262,7 +301,18 @@ Known limits. The code does not check these:
 - A connection ends at once after a close, except that a write in progress can take 10 seconds
   and that the task can wait for the runtime to take requests. The last frames before a close can
   be lost.
-- `SocketServer::run`, which joins the TCP listener to the accept loop, has no test. The loop has.
+- `SocketServer::run`, which joins the TCP listener to the accept loop and turns on keepalive,
+  has no test: the tests use no real socket. The loop has tests. The keepalive settings were
+  read back from a real socket by hand on 2027-01-01.
+
+- The runtime never prints an action, a property value or the router state in a log line: they
+  hold message text and the plugin token. For a `hello` that is refused, the log shows the
+  plugin id only when it is a valid id of at most 64 characters and is not the token.
+- The loop waits for the property store and never for Matrix. A full Matrix queue (64 entries)
+  gives the failure `busy` for a send of a plugin and for a `members` request. `ok` for a send
+  means that it is in the queue.
+- The responses to one plugin come in the order of its requests, but for `members`, which names
+  its room.
 
 ## Side Effects
 
@@ -274,6 +324,7 @@ Known limits. The code does not check these:
   authentication, their subscriptions and their commands.
 - Writes to plugin sockets, Matrix sends, property-store operations, member lookups and
   connection closes are returned as `Action` values. The caller performs them.
+- `SocketServer::run` turns on TCP keepalive for each connection that it accepts.
 - `SocketServer::run` accepts TCP connections on the listener that the caller gives it, and starts
   one tokio task for each. A task reads and writes its connection and sends `Input` values into
   the inbound channel. When that channel is full, the task waits and reads no more.

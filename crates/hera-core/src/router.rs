@@ -1,9 +1,10 @@
 use crate::action::{Action, MatrixAction, PropertyOp};
 use crate::input::{Input, MatrixInput};
-use crate::state::{CommandReg, Connection, RouterState};
+use crate::state::{CommandReg, ConnId, Connection, RouterState};
 use hera_proto::frame::FrameError;
 use hera_proto::message::{encode_event, encode_response, EncodeError, Event, Request, Response};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// Pure decision function. Mutates `state`; performs NO I/O.
 ///
@@ -12,22 +13,93 @@ use serde_json::Value;
 pub fn decide(state: &mut RouterState, input: Input) -> Vec<Action> {
     let actions = match input {
         Input::PluginConnected(id) => {
-            state.connections.insert(id, Connection::default());
+            hera_conn::connect(&mut state.connections, id);
             vec![]
         }
         Input::PluginDisconnected(id) => {
-            state.connections.remove(&id);
+            hera_conn::disconnect(&mut state.connections, id);
             vec![]
         }
         Input::PluginRequest(id, req) => decide_request(state, id, req),
         Input::Matrix(m) => decide_matrix(state, m),
     };
-    for action in &actions {
-        if let Action::CloseConnection(id) = action {
-            state.connections.remove(id);
-        }
-    }
+    forget_closed(&mut state.connections, &actions);
     actions
+}
+
+/// Removes each connection that `actions` asks to close.
+///
+/// `hera_conn::forget` does the removal, and Verus proves it: no id that it gets is in the map
+/// after the call, and no other connection changes.
+fn forget_closed(connections: &mut BTreeMap<ConnId, Connection>, actions: &[Action]) {
+    let closed: Vec<ConnId> = actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::CloseConnection(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    hera_conn::forget(connections, &closed);
+}
+
+/// The token rule of `hello`: the core has a token, and the plugin gave the same bytes.
+///
+/// With no token in the configuration, no `hello` is accepted. Without that rule, a `hello`
+/// with no token would match the empty one.
+fn token_accepted(configured: &[u8], given: &[u8]) -> bool {
+    !configured.is_empty() && configured == given
+}
+
+/// A plugin id is valid when it is not empty and has no dot.
+///
+/// A plugin id is the first part of each property key of the plugin. A dot in the id would let
+/// plugin `a` reach the keys of plugin `a.b`. Kani proves that the key namespaces of two valid
+/// ids that differ have no key in common (`proofs::namespaces_of_two_plugins_are_apart`).
+pub(crate) fn valid_plugin_id(id: &[u8]) -> bool {
+    !id.is_empty() && !id.contains(&b'.')
+}
+
+/// The full key of a plugin: its id, a dot and the key of the plugin.
+///
+/// It is built without `format!`, so that Kani can check it.
+fn namespaced_key(plugin_id: &str, key: &str) -> String {
+    let mut full = String::with_capacity(plugin_id.len() + 1 + key.len());
+    full.push_str(plugin_id);
+    full.push('.');
+    full.push_str(key);
+    full
+}
+
+/// Tells if the key `full` is in the namespace of `plugin_id`: it starts with the id and a dot.
+/// Only the proofs and the tests use it: it states the rule that they check.
+#[cfg(any(test, kani))]
+fn in_namespace(full: &[u8], plugin_id: &[u8]) -> bool {
+    full.len() > plugin_id.len()
+        && full.starts_with(plugin_id)
+        && full.get(plugin_id.len()) == Some(&b'.')
+}
+
+/// What to do with a command for one plugin that registered it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommandVerdict {
+    /// The command is not for this room: do nothing.
+    Skip,
+    /// The command is for admins and the sender is not one: refuse.
+    Deny,
+    /// Send the command to the plugin.
+    Dispatch,
+}
+
+/// The rule for one command registration. `in_rooms`: the registration has no list of rooms, or
+/// the room of the message is in it. The room check comes before the admin check.
+fn command_verdict(in_rooms: bool, admin_only: bool, sender_is_admin: bool) -> CommandVerdict {
+    if !in_rooms {
+        CommandVerdict::Skip
+    } else if admin_only && !sender_is_admin {
+        CommandVerdict::Deny
+    } else {
+        CommandVerdict::Dispatch
+    }
 }
 
 /// The most characters of `did` in the response that stands in for one that is too large.
@@ -38,7 +110,7 @@ const SHORT_DID: usize = 64;
 /// A response that is larger than a frame becomes the failure response `response too large`.
 /// The plugin chose the text of `did`, so that response carries only the start of it. The
 /// connection closes only if a response cannot be encoded at all.
-fn reply(id: u64, r: Response) -> Action {
+pub(crate) fn reply(id: u64, r: Response) -> Action {
     let encoded = match encode_response(&r) {
         Err(EncodeError::Frame(FrameError::Oversize)) => {
             // The cut is between characters: `chars` never splits one.
@@ -78,25 +150,16 @@ fn decide_hello(state: &mut RouterState, id: u64, req: Request) -> Vec<Action> {
     let plugin_id = req.params.get(1).and_then(|v| v.as_str()).unwrap_or("");
     // A plugin id is the first segment of each property key (`<plugin_id>.<key>`). A dot in the id
     // would let plugin `a` reach the keys of plugin `a.b`, so such an id is refused.
-    if state.plugin_token.is_empty()
-        || token != state.plugin_token
-        || plugin_id.is_empty()
-        || plugin_id.contains('.')
+    if !token_accepted(state.plugin_token.as_bytes(), token.as_bytes())
+        || !valid_plugin_id(plugin_id.as_bytes())
     {
         return vec![Action::CloseConnection(id)];
     }
     // One connection for each plugin id, and the first one stays: a second process with the same
-    // id cannot push a plugin out. The id is free again when its connection ends.
-    let in_use = state
-        .connections
-        .iter()
-        .any(|(other, conn)| *other != id && conn.plugin_id.as_deref() == Some(plugin_id));
-    if in_use {
+    // id cannot push a plugin out. The id is free again when its connection ends. Verus proves
+    // this step in `hera_conn::claim`.
+    if !hera_conn::claim(&mut state.connections, id, plugin_id.to_owned()) {
         return vec![Action::CloseConnection(id)];
-    }
-    if let Some(conn) = state.connections.get_mut(&id) {
-        conn.authed = true;
-        conn.plugin_id = Some(plugin_id.to_owned());
     }
     vec![reply(id, Response::ok("hello"))]
 }
@@ -237,10 +300,15 @@ fn str_param(req: &Request, i: usize) -> Option<&str> {
     req.params.get(i).and_then(Value::as_str)
 }
 
-/// The Matrix effect of an outbound request, plus the `ok` response to the plugin.
+/// The Matrix effect of an outbound request. The caller sends the response: the router does
+/// not know if the caller can take the action now.
 fn send(state: &RouterState, id: u64, did: &str, action: MatrixAction) -> Vec<Action> {
     let room = room_of(&action).to_owned();
-    let actions = vec![Action::Matrix(action), reply(id, Response::ok(did))];
+    let actions = vec![Action::Send {
+        conn: id,
+        did: did.to_owned(),
+        action,
+    }];
     in_allowed_room(state, id, did, &room, actions)
 }
 
@@ -291,7 +359,7 @@ fn decide_property(state: &RouterState, id: u64, req: &Request) -> Vec<Action> {
     else {
         return fail(id, "property", "not authenticated");
     };
-    let namespaced = |key: &str| format!("{plugin_id}.{key}");
+    let namespaced = |key: &str| namespaced_key(plugin_id, key);
     // A key must not be empty: `<plugin_id>.` is the prefix of the namespace, not a key in it.
     let key = str_param(req, 1).filter(|k| !k.is_empty());
     let op = match (str_param(req, 0), key) {
@@ -405,20 +473,20 @@ fn dispatch_command(
         let Some(reg) = conn.commands.get(keyword) else {
             continue;
         };
-        if let Some(rooms) = &reg.rooms {
-            if !rooms.contains(room) {
+        let in_rooms = reg.rooms.as_ref().is_none_or(|rooms| rooms.contains(room));
+        match command_verdict(in_rooms, reg.admin_only, admin) {
+            CommandVerdict::Skip => continue,
+            CommandVerdict::Deny => {
+                if !denied_emitted {
+                    out.push(Action::Matrix(MatrixAction::Message {
+                        room: room.to_owned(),
+                        body: "permission denied".into(),
+                    }));
+                    denied_emitted = true;
+                }
                 continue;
             }
-        }
-        if reg.admin_only && !admin {
-            if !denied_emitted {
-                out.push(Action::Matrix(MatrixAction::Message {
-                    room: room.to_owned(),
-                    body: "permission denied".into(),
-                }));
-                denied_emitted = true;
-            }
-            continue;
+            CommandVerdict::Dispatch => {}
         }
         let ev = Event {
             event: "COMMAND".into(),
@@ -529,6 +597,112 @@ fn decide_matrix(state: &mut RouterState, m: MatrixInput) -> Vec<Action> {
         }
         MatrixInput::Connected => broadcast(state, "CONNECT"),
         MatrixInput::Disconnected => broadcast(state, "DISCONNECT"),
+    }
+}
+
+// Run with `cargo kani -p hera-core` (CI does this; see docs/verification.md). Each harness checks
+// one small function for each input within its bound. The tests below show that `decide` uses
+// these functions; `the_safety_rules_hold_in_every_reachable_state` checks the rules on `decide`
+// itself.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// `valid_plugin_id` is exactly "not empty and no dot", for each id of 0 to 4 bytes.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn a_valid_plugin_id_is_not_empty_and_has_no_dot() {
+        let bytes: [u8; 4] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        let id = &bytes[..len];
+        let mut has_dot = false;
+        let mut i = 0;
+        while i < len {
+            has_dot |= bytes[i] == b'.';
+            i += 1;
+        }
+        assert!(valid_plugin_id(id) == (len > 0 && !has_dot));
+    }
+
+    /// A token is accepted exactly when the configured token is not empty and the given token
+    /// has the same length and the same bytes. Tokens of 0 to 4 bytes of any value.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn a_token_is_accepted_only_when_it_is_set_and_equal() {
+        let (configured, given): ([u8; 4], [u8; 4]) = (kani::any(), kani::any());
+        let (lc, lg): (usize, usize) = (kani::any(), kani::any());
+        kani::assume(lc <= 4 && lg <= 4);
+        let mut same = lc == lg;
+        let mut i = 0;
+        while i < lc && i < lg {
+            same &= configured[i] == given[i];
+            i += 1;
+        }
+        assert!(token_accepted(&configured[..lc], &given[..lg]) == (lc > 0 && same));
+    }
+
+    /// No key is in the namespaces of two valid plugin ids that differ. So a key or a prefix
+    /// that the router builds for one plugin never names a key of another plugin.
+    /// Ids of 1 to 4 bytes and keys of 0 to 8 bytes, of any value.
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn namespaces_of_two_plugins_are_apart() {
+        let (a, b): ([u8; 4], [u8; 4]) = (kani::any(), kani::any());
+        let full: [u8; 8] = kani::any();
+        let (la, lb, lf): (usize, usize, usize) = (kani::any(), kani::any(), kani::any());
+        kani::assume(la <= 4 && lb <= 4 && lf <= 8);
+        let (a, b, full) = (&a[..la], &b[..lb], &full[..lf]);
+        kani::assume(valid_plugin_id(a) && valid_plugin_id(b) && a != b);
+        assert!(!(in_namespace(full, a) && in_namespace(full, b)));
+    }
+
+    /// A printable ASCII byte: text of such bytes is valid UTF-8 with no check.
+    fn ascii() -> u8 {
+        let byte: u8 = kani::any();
+        kani::assume((0x20..0x7f).contains(&byte));
+        byte
+    }
+
+    /// `namespaced_key` gives the id, a dot and the key: a key in the namespace of the id.
+    /// Ids and keys of 0 to 2 printable ASCII bytes.
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn a_namespaced_key_is_in_the_namespace_of_its_plugin() {
+        let (p, k) = ([ascii(), ascii()], [ascii(), ascii()]);
+        let (lp, lk): (usize, usize) = (kani::any(), kani::any());
+        kani::assume(lp <= 2 && lk <= 2);
+        let (Ok(plugin_id), Ok(key)) = (
+            core::str::from_utf8(&p[..lp]),
+            core::str::from_utf8(&k[..lk]),
+        ) else {
+            // Printable ASCII is valid UTF-8, so this branch is never taken.
+            assert!(false);
+            return;
+        };
+        let full = namespaced_key(plugin_id, key);
+        let full = full.as_bytes();
+        assert!(full.len() == lp + 1 + lk);
+        assert!(in_namespace(full, &p[..lp]));
+        assert!(&full[lp + 1..] == &k[..lk]);
+    }
+
+    /// A command for admins is never sent when the sender is not an admin, and a command
+    /// outside its rooms gives nothing, also no refusal. All 8 inputs.
+    #[kani::proof]
+    fn a_command_for_admins_is_never_sent_to_a_plugin_for_a_non_admin() {
+        let (in_rooms, admin_only, sender_is_admin): (bool, bool, bool) =
+            (kani::any(), kani::any(), kani::any());
+        let verdict = command_verdict(in_rooms, admin_only, sender_is_admin);
+        if admin_only && !sender_is_admin {
+            assert!(verdict != CommandVerdict::Dispatch);
+        }
+        if !in_rooms {
+            assert!(verdict == CommandVerdict::Skip);
+        }
+        if in_rooms && (sender_is_admin || !admin_only) {
+            assert!(verdict == CommandVerdict::Dispatch);
+        }
     }
 }
 
@@ -771,6 +945,14 @@ mod tests {
         }
     }
 
+    /// The Matrix action of a send that a plugin asked for.
+    fn send_of(action: &Action) -> Option<&MatrixAction> {
+        match action {
+            Action::Send { action, .. } => Some(action),
+            _ => None,
+        }
+    }
+
     fn request(
         s: &mut RouterState,
         id: u64,
@@ -785,15 +967,16 @@ mod tests {
         let mut s = state_with_token("secret");
         authed(&mut s, 1);
         let a = request(&mut s, 1, "message", vec![json!("!r:hs"), json!("hi")]);
-        assert_eq!(a.len(), 2);
+        // The runtime sends the response: `ok` when the action is in its queue.
+        assert_eq!(a.len(), 1);
+        assert!(matches!(&a[0], Action::Send { conn: 1, did, .. } if did == "message"));
         assert_eq!(
-            a[0],
-            Action::Matrix(MatrixAction::Message {
+            send_of(&a[0]),
+            Some(&MatrixAction::Message {
                 room: "!r:hs".into(),
                 body: "hi".into()
             })
         );
-        assert_eq!(response(&a[1]), json!({"did": "message", "success": true}));
     }
 
     #[test]
@@ -807,8 +990,8 @@ mod tests {
             vec![json!("!r:hs"), json!("hi"), json!("<b>hi</b>")],
         );
         assert_eq!(
-            a[0],
-            Action::Matrix(MatrixAction::MessageFormatted {
+            send_of(&a[0]),
+            Some(&MatrixAction::MessageFormatted {
                 room: "!r:hs".into(),
                 plain: "hi".into(),
                 html: "<b>hi</b>".into()
@@ -821,8 +1004,8 @@ mod tests {
             vec![json!("!r:hs"), json!("$e"), json!("pong")],
         );
         assert_eq!(
-            a[0],
-            Action::Matrix(MatrixAction::Reply {
+            send_of(&a[0]),
+            Some(&MatrixAction::Reply {
                 room: "!r:hs".into(),
                 in_reply_to: "$e".into(),
                 body: "pong".into()
@@ -835,14 +1018,14 @@ mod tests {
             vec![json!("!r:hs"), json!("$e"), json!("👍")],
         );
         assert_eq!(
-            a[0],
-            Action::Matrix(MatrixAction::React {
+            send_of(&a[0]),
+            Some(&MatrixAction::React {
                 room: "!r:hs".into(),
                 target: "$e".into(),
                 emoji: "👍".into()
             })
         );
-        assert_eq!(response(&a[1]), json!({"did": "react", "success": true}));
+        assert!(matches!(&a[..], [Action::Send { conn: 1, did, .. }] if did == "react"));
     }
 
     #[test]
@@ -851,8 +1034,8 @@ mod tests {
         authed(&mut s, 1);
         let a = request(&mut s, 1, "redact", vec![json!("!r:hs"), json!("$e")]);
         assert_eq!(
-            a[0],
-            Action::Matrix(MatrixAction::Redact {
+            send_of(&a[0]),
+            Some(&MatrixAction::Redact {
                 room: "!r:hs".into(),
                 target: "$e".into(),
                 reason: None
@@ -865,8 +1048,8 @@ mod tests {
             vec![json!("!r:hs"), json!("$e"), json!("spam")],
         );
         assert_eq!(
-            a[0],
-            Action::Matrix(MatrixAction::Redact {
+            send_of(&a[0]),
+            Some(&MatrixAction::Redact {
                 room: "!r:hs".into(),
                 target: "$e".into(),
                 reason: Some("spam".into())
@@ -1306,7 +1489,7 @@ mod tests {
             assert!(
                 matches!(
                     a.first(),
-                    Some(Action::Matrix(_) | Action::MembersQuery { .. })
+                    Some(Action::Send { .. } | Action::MembersQuery { .. })
                 ),
                 "{action}"
             );
@@ -1385,5 +1568,293 @@ mod tests {
         let a = decide(&mut s, msg("!r:hs", "@u:hs", &body));
         assert!(a.is_empty());
         assert!(is_authed(&s, 1));
+    }
+
+    // ---- The router uses the proved functions (docs/designs/proofs.md) ----
+
+    #[test]
+    fn with_no_token_in_the_configuration_no_hello_is_accepted() {
+        for params in [
+            vec![],
+            vec![json!("")],
+            vec![json!(""), json!("a")],
+            vec![json!(null), json!("a")],
+            vec![json!("secret"), json!("a")],
+        ] {
+            let mut s = state_with_token("");
+            decide(&mut s, Input::PluginConnected(1));
+            let actions = decide(&mut s, Input::PluginRequest(1, req("hello", params)));
+            assert_eq!(actions, vec![Action::CloseConnection(1)]);
+            assert!(s.connections.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_command_with_rooms_is_sent_only_in_its_rooms_and_gives_no_refusal_outside() {
+        let mut s = state_with_token("secret");
+        s.rooms.insert("!other:hs".into());
+        authed(&mut s, 1);
+        let opts = json!({"admin_only": true, "rooms": ["!r:hs"]});
+        request(&mut s, 1, "command", vec![json!("deploy"), opts]);
+        s.admins.insert("@boss:hs".into());
+
+        // In its room, from an admin: the plugin gets the command.
+        let sent = decide(&mut s, msg("!r:hs", "@boss:hs", "!deploy"));
+        assert_eq!(sent.len(), 1);
+        assert_eq!(response(&sent[0])["event"], json!("COMMAND"));
+        // In its room, from another user: one refusal.
+        let denied = decide(&mut s, msg("!r:hs", "@stranger:hs", "!deploy"));
+        assert!(matches!(
+            denied.as_slice(),
+            [Action::Matrix(crate::action::MatrixAction::Message { .. })]
+        ));
+        // In another room: nothing, from an admin and from another user.
+        assert!(decide(&mut s, msg("!other:hs", "@boss:hs", "!deploy")).is_empty());
+        assert!(decide(&mut s, msg("!other:hs", "@stranger:hs", "!deploy")).is_empty());
+    }
+
+    #[test]
+    fn link_events_go_only_to_authenticated_connections() {
+        let mut s = state_with_token("secret");
+        authed(&mut s, 1);
+        decide(&mut s, Input::PluginConnected(2));
+        for (input, name) in [
+            (MatrixInput::Connected, "CONNECT"),
+            (MatrixInput::Disconnected, "DISCONNECT"),
+        ] {
+            let actions = decide(&mut s, Input::Matrix(input));
+            assert_eq!(actions.len(), 1);
+            assert!(matches!(&actions[0], Action::ToPlugin(1, _)));
+            assert_eq!(response(&actions[0])["event"], json!(name));
+        }
+    }
+
+    // ---- Every reachable state (docs/designs/proofs.md) ----
+
+    /// The inputs of the walk below, for three connections, two valid plugin ids and a right and
+    /// a wrong token. Not in the list: a redaction, `unsubscribe`, the other requests for a room
+    /// and `property` with `delete`.
+    fn alphabet() -> Vec<Input> {
+        let mut inputs = Vec::new();
+        for id in 1..=3 {
+            inputs.push(Input::PluginConnected(id));
+            inputs.push(Input::PluginDisconnected(id));
+            for token in ["secret", "WRONG"] {
+                for plugin in ["a", "b", "a.b", ""] {
+                    let params = vec![json!(token), json!(plugin), json!("0.1")];
+                    inputs.push(Input::PluginRequest(id, req("hello", params)));
+                }
+            }
+            let requests = [
+                ("rooms", vec![]),
+                ("subscribe", vec![json!("MESSAGE")]),
+                ("command", vec![json!("go"), json!({"admin_only": true})]),
+                ("message", vec![json!("!r:hs"), json!("hi")]),
+                ("members", vec![json!("!r:hs")]),
+                ("message", vec![json!("!other:hs"), json!("hi")]),
+                ("members", vec![json!("!other:hs")]),
+                ("property", vec![json!("get"), json!("k")]),
+                ("property", vec![json!("set"), json!("b.k"), json!(1)]),
+                ("property", vec![json!("keys")]),
+            ];
+            for (action, params) in requests {
+                inputs.push(Input::PluginRequest(id, req(action, params)));
+            }
+        }
+        inputs.push(msg("!r:hs", "@boss:hs", "!go"));
+        inputs.push(msg("!r:hs", "@user:hs", "!go"));
+        inputs.push(msg("!other:hs", "@boss:hs", "!go"));
+        inputs.push(reaction("!r:hs"));
+        inputs.push(reaction("!other:hs"));
+        inputs.push(Input::Matrix(MatrixInput::Connected));
+        inputs.push(Input::Matrix(MatrixInput::Disconnected));
+        inputs
+    }
+
+    /// The JSON of each frame in `actions` for a plugin, with the connection.
+    fn frames(actions: &[Action]) -> Vec<(u64, serde_json::Value)> {
+        actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::ToPlugin(id, _) => {
+                    let frame = response(action);
+                    assert!(frame.is_object(), "a frame that is not a JSON object");
+                    Some((*id, frame))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The safety rules that must hold for one step from `before` with `input` to `after`.
+    fn check_step(before: &RouterState, input: &Input, actions: &[Action], after: &RouterState) {
+        let context = format!("{input:?} from {:?}", before.connections);
+        // A connection that the router asks to close is forgotten.
+        for action in actions {
+            if let Action::CloseConnection(id) = action {
+                assert!(!after.connections.contains_key(id), "{context}");
+            }
+        }
+        // A connection is authenticated exactly when it has a plugin id, and no two
+        // connections have the same one.
+        let mut ids = std::collections::BTreeSet::new();
+        for conn in after.connections.values() {
+            assert_eq!(conn.authed, conn.plugin_id.is_some(), "{context}");
+            if let Some(plugin_id) = &conn.plugin_id {
+                assert!(
+                    !plugin_id.is_empty() && !plugin_id.contains('.'),
+                    "{context}"
+                );
+                assert!(ids.insert(plugin_id.clone()), "{context}");
+            }
+        }
+        // A frame goes only to a connection that is authenticated.
+        for (id, _) in frames(actions) {
+            assert!(is_authed(after, id), "{context}");
+        }
+        // A property key is in the namespace of the plugin of the connection.
+        for action in actions {
+            if let Action::Property { conn, op, .. } = action {
+                let plugin_id = before
+                    .connections
+                    .get(conn)
+                    .and_then(|conn| conn.plugin_id.clone())
+                    .unwrap_or_default();
+                let key = match op {
+                    PropertyOp::Get { key }
+                    | PropertyOp::Delete { key }
+                    | PropertyOp::Set { key, .. } => key,
+                    PropertyOp::Keys { prefix } => prefix,
+                };
+                assert!(valid_plugin_id(plugin_id.as_bytes()), "{context}");
+                assert!(
+                    in_namespace(key.as_bytes(), plugin_id.as_bytes()),
+                    "{context}"
+                );
+            }
+        }
+        // A request of a connection that is not authenticated has no effect outside that
+        // connection.
+        if let Input::PluginRequest(id, _) = input {
+            if !is_authed(before, *id) {
+                for action in actions {
+                    assert!(
+                        matches!(action, Action::ToPlugin(to, _) | Action::CloseConnection(to) if to == id),
+                        "{context}"
+                    );
+                }
+            }
+            // A request changes no other connection, authenticated or not.
+            for (other, conn) in &before.connections {
+                if other != id {
+                    let kept = after.connections.get(other).map(|c| format!("{c:?}"));
+                    assert_eq!(kept, Some(format!("{conn:?}")), "{context}");
+                }
+            }
+        }
+        // The plugin id of an authenticated connection never changes.
+        for (id, conn) in &before.connections {
+            if let (Some(old), Some(now)) = (&conn.plugin_id, after.connections.get(id)) {
+                if *input != Input::PluginConnected(*id) {
+                    assert_eq!(now.plugin_id.as_ref(), Some(old), "{context}");
+                }
+            }
+        }
+        // `decide` changes only the connections. The walk relies on it: it tells states apart
+        // by their connections.
+        assert_eq!(before.plugin_token, after.plugin_token, "{context}");
+        assert_eq!(before.command_prefix, after.command_prefix, "{context}");
+        assert_eq!(before.admins, after.admins, "{context}");
+        assert_eq!(before.rooms, after.rooms, "{context}");
+        assert_eq!(before.config, after.config, "{context}");
+        // No action names a room outside the list of rooms.
+        for action in actions {
+            let room = match action {
+                Action::Matrix(
+                    MatrixAction::Message { room, .. }
+                    | MatrixAction::MessageFormatted { room, .. }
+                    | MatrixAction::Reply { room, .. }
+                    | MatrixAction::React { room, .. }
+                    | MatrixAction::Redact { room, .. },
+                ) => Some(room),
+                Action::Send { action, .. } => Some(&room_of(action).to_owned()),
+                Action::MembersQuery { room, .. } => Some(room),
+                _ => None,
+            };
+            assert!(
+                room.is_none_or(|room| after.rooms.contains(room)),
+                "{context}"
+            );
+        }
+        // An event of a room outside the list gives no action.
+        if let Input::Matrix(
+            MatrixInput::Message { room, .. }
+            | MatrixInput::Reaction { room, .. }
+            | MatrixInput::Redaction { room, .. },
+        ) = input
+        {
+            if !before.rooms.contains(room) {
+                assert!(actions.is_empty(), "{context}");
+            }
+        }
+        // Only a `hello` with the right token authenticates a connection.
+        for (id, conn) in &after.connections {
+            if conn.authed && !is_authed(before, *id) {
+                let right = matches!(input, Input::PluginRequest(from, request)
+                    if from == id
+                        && request.action == "hello"
+                        && request.params.first() == Some(&json!("secret")));
+                assert!(right, "{context}");
+            }
+        }
+        // The command is `admin_only`: it reaches no plugin when the sender is not an admin.
+        if let Input::Matrix(MatrixInput::Message { sender, .. }) = input {
+            if sender != "@boss:hs" {
+                for (_, frame) in frames(actions) {
+                    assert_ne!(frame["event"], json!("COMMAND"), "{context}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_safety_rules_hold_in_every_reachable_state() {
+        let mut start = state_with_token("secret");
+        start.admins.insert("@boss:hs".into());
+        let inputs = alphabet();
+
+        // A walk over each state that any list of these inputs can reach from the start state.
+        // `decide` changes only the connections (`check_step` checks that), so two states with
+        // the same connections behave the same. The number of such states is finite, so the
+        // walk ends.
+        let mut seen = std::collections::BTreeSet::new();
+        let mut todo = vec![start];
+        let mut commands_sent = 0;
+        while let Some(state) = todo.pop() {
+            if !seen.insert(format!("{:?}", state.connections)) {
+                continue;
+            }
+            for input in &inputs {
+                let mut after = state.clone();
+                let actions = decide(&mut after, input.clone());
+                check_step(&state, input, &actions, &after);
+                commands_sent += frames(&actions)
+                    .iter()
+                    .filter(|(_, frame)| frame["event"] == json!("COMMAND"))
+                    .count();
+                todo.push(after);
+            }
+        }
+
+        // The walk is not empty by mistake: it found the states that the rules are about.
+        let both = seen.iter().any(|state| {
+            state.contains(r#"plugin_id: Some("a")"#) && state.contains(r#"plugin_id: Some("b")"#)
+        });
+        assert!(both, "no state has both plugins");
+        assert!(commands_sent > 0, "no command reached a plugin");
+        // A connection is absent, not authenticated, or authenticated as `a` or `b` with or
+        // without a subscription and a command: 10 cases. Three connections, with each plugin
+        // id at most once: 8 states with no plugin, 96 with one and 192 with both.
+        assert_eq!(seen.len(), 296);
     }
 }
