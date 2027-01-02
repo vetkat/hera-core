@@ -61,11 +61,12 @@ reasons and the decisions. It replaces the text of Task 16 in the
        remove the containers, the network, the volumes and the work directory.
 3. **See the test fail.** Run it with no image: it must fail with a clear message.
 4. **The `Dockerfile`.** Build both targets. Check by a build if the build stage needs
-   `cmake`. Run the test: it must print `PASS`.
+   `cmake`. Run the test: it must print `PASS`. The result of the build: the Rust image has
+   each tool that the build needs, so the stage installs nothing.
 5. **Wrong versions.** Each of these must make the test fail:
    - a core whose `HERA_PROPERTY_DB` is outside the volume
    - a plugin that answers another text
-   - a core with no volume
+   - a core that listens on `127.0.0.1`, which is the default with no variable of the image
 6. **The workflows.** `e2e.yml` and the job `images` of `release.yml`. The job `images`
    checks the repository out with `fetch-depth: 0`, as `notes` does, for the check that the
    commit is on `main`.

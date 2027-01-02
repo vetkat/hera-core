@@ -111,9 +111,9 @@ manual acceptance test of the runbook.
 
 One `Dockerfile` at the root of the repository, with three stages:
 
-1. **`build`**, from the official Rust image of the Rust version in `rust-toolchain.toml`. It
-   installs the build tools that the TLS library of `matrix-sdk` needs for its C code. It
-   runs `cargo build --release --locked` for the two binaries.
+1. **`build`**, from the official Rust image of the Rust version in `rust-toolchain.toml`. The
+   TLS library of `matrix-sdk` builds C code, and that image has the compiler for it. The
+   stage runs `cargo build --release --locked` for the two binaries.
 2. **`hera`**, from the `cc` variant of the distroless image, of the same Debian release as
    the build image. That variant has glibc, `libgcc` and the CA certificates. SQLite is part
    of the binary. The stage holds the binary `hera` and an empty directory `/data` that
