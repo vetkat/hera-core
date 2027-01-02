@@ -1,0 +1,101 @@
+# The core. One replica and the strategy Recreate: two copies of the core must never share
+# the account of the bot or the database files.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hera
+  labels:
+    app: hera
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: hera
+  template:
+    metadata:
+      labels:
+        app: hera
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: hera
+          image: ghcr.io/vetkat/hera-core/hera
+          ports:
+            - name: plugins
+              containerPort: 7878
+          envFrom:
+            # The access token, the device id, the store passphrase, the plugin token and the
+            # recovery key. See secret.example.yaml.
+            - secretRef:
+                name: hera
+          env:
+            # Change these four values.
+            - name: HERA_HOMESERVER_URL
+              value: https://hs.example
+            - name: HERA_USER_ID
+              value: "@hera:hs.example"
+            - name: HERA_ROOMS
+              value: "!room:hs.example"
+            - name: HERA_ADMINS
+              value: "@admin:hs.example"
+          # The core opens the port only after it connected to the homeserver. The startup
+          # probe gives it 5 minutes for that.
+          startupProbe:
+            tcpSocket:
+              port: plugins
+            periodSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            tcpSocket:
+              port: plugins
+            periodSeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: hera-data
+        # SQLite writes its temporary files here.
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hera
+spec:
+  selector:
+    app: hera
+  ports:
+    - name: plugins
+      port: 7878
+      targetPort: plugins
+---
+# The store of matrix-sdk and the property database. Add a storage class if the cluster has no
+# default.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: hera-data
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi

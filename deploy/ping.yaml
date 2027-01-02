@@ -1,0 +1,46 @@
+# The reference plugin. Each plugin is a Deployment like this one.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hera-plugin-ping
+  labels:
+    app: hera-plugin-ping
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: hera-plugin-ping
+  template:
+    metadata:
+      labels:
+        app: hera-plugin-ping
+        # The NetworkPolicy lets only pods with this label reach the core.
+        hera.plugin: "true"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ping
+          image: ghcr.io/vetkat/hera-core/hera-plugin-ping
+          env:
+            - name: HERA_CORE_ADDR
+              value: hera:7878
+            # Only this key of the Secret. A plugin must not get the access token, the
+            # passphrase or the recovery key.
+            - name: HERA_PLUGIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hera
+                  key: HERA_PLUGIN_TOKEN
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

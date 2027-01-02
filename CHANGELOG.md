@@ -11,6 +11,13 @@ An entry describes a change that a plugin author or an operator of the bot can s
 
 ### Added
 
+- Container images for the core and the ping plugin. A release pushes them to
+  `ghcr.io/vetkat/hera-core/hera` and `ghcr.io/vetkat/hera-core/hera-plugin-ping`, with the
+  version as the tag. The image of the core listens on `0.0.0.0:7878` and keeps its files in
+  `/data`.
+- `deploy/`: example manifests for Kubernetes.
+- `docs/runbooks/e2ee-first-run.md`: the runbook for the first start, with the acceptance
+  test.
 - `hera-plugin-ping`: the reference plugin. It registers the command `ping` and answers `pong`
   as a reply to the message. It reads `HERA_PLUGIN_TOKEN` and `HERA_CORE_ADDR` from the
   environment, and it connects again after the core started again.

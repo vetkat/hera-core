@@ -10,6 +10,13 @@
       ],
       "depNameTemplate": "kani-verifier",
       "datasourceTemplate": "crate"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^tools/e2e\\.py$/"],
+      "matchStrings": ["matrixdotorg/synapse:(?<currentValue>v[0-9.]+)"],
+      "depNameTemplate": "matrixdotorg/synapse",
+      "datasourceTemplate": "docker"
     }
   ]
 }

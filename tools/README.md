@@ -15,6 +15,15 @@ ran on the staged files. The git hook `.githooks/pre-commit` runs the stamp chec
 check. `vendor/ste_check.py` is the checker of the skill, unchanged.
 [THIRD_PARTY.md](../THIRD_PARTY.md) names its source and licence.
 
+`e2e.py` is the test with a homeserver. It starts a throwaway Synapse container, the image of the
+core and the image of the ping plugin. Then it checks that `!ping` gives `pong`, that a property
+is still there after a new start of the core, and that the bot keeps one device. Run it with
+`python3 -m tools.e2e <image of the core> <image of the ping plugin>`. It needs `docker`.
+
+Its
+pure functions have tests in `tests/test_e2e.py`. The constant `SYNAPSE_IMAGE` pins the Synapse
+version. [The design](../docs/designs/deployment.md) says what the test proves.
+
 ## Interface
 
 `check-version.sh`

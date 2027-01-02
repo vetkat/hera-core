@@ -1,0 +1,34 @@
+name: e2e
+
+# Builds the two images and runs them against a throwaway homeserver (Synapse in a
+# container). docs/designs/deployment.md says what the test proves. Branch protection does
+# not need this job: it can fail for a reason outside the code, such as a failed image pull.
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  e2e:
+    name: the images against a homeserver
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The tests of the tools
+        run: python3 -m tools.tests
+      - name: Render the example manifests
+        run: kubectl kustomize deploy/ > /dev/null
+      - name: Build the images
+        run: |
+          docker build --target hera -t hera:e2e .
+          docker build --target hera-plugin-ping -t hera-plugin-ping:e2e .
+      - name: Run the images against a homeserver
+        run: python3 -m tools.e2e hera:e2e hera-plugin-ping:e2e
