@@ -179,8 +179,8 @@ cargo verus verify -p hera-conn
 
 CI runs the proofs in [`.github/workflows/verify.yml`](../.github/workflows/verify.yml), on each
 push and each pull request. The job fails when fewer harnesses verify than it expects, and it has
-a time limit of 30 minutes. The job `verus` in the same file runs the Verus proofs. It is not
-a required check yet.
+a time limit of 30 minutes. The job `verus` in the same file runs the Verus proofs. Both jobs
+are required checks: a pull request cannot merge while one is red.
 
 The proofs run in an image with Kani in it, `ghcr.io/vetkat/hera-core/kani-ci:<version>`, built
 from [`Dockerfile.kani`](../Dockerfile.kani). So a run does not install Kani. The `ensure-image`

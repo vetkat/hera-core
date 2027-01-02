@@ -1,8 +1,8 @@
 # Verus proofs of the connection rules of the router
 
 * **Author:** Vetkat, drafted by Claude
-* **Status:** In Review. The code is built on the branch. The maintainer decides on the new
-  dependency, the third crate and the CI job (see Open Questions).
+* **Status:** Accepted. The maintainer accepted the new dependencies, the third crate and
+  the CI job on 2027-01-02.
 * **Date:** 2027-01-02
 
 --------------------------------------------------------------------------------
@@ -83,15 +83,16 @@ that the second rule is open are out of date after this design.
 
 ## Open Questions
 
-For the maintainer. The pull request stays open until these have an answer.
+None. The maintainer answered these on 2027-01-02:
 
 1. **New dependencies of the daemon.** `hera-core` now depends on `vstd`, and through it on
    five more crates of the Verus project. Two are procedural macros, which run code at build
    time. `vstd` has `unsafe` code in 9 of its 141 files. The versions are dated pre-releases
-   (`0.0.0-2026-12-27-0304`). Is that acceptable for a daemon that holds encryption keys?
-2. **A third crate** in the workspace, `hera-conn`.
+   (`0.0.0-2026-12-27-0304`). *Answer:* accepted.
+2. **A third crate** in the workspace, `hera-conn`. *Answer:* accepted.
 3. **A CI job.** The job `verus` is a change under `.github/`. The maintainer wrote on pull
-   request 20 that CI changes are allowed. Should the job become a required check?
+   request 20 that CI changes are allowed. *Answer:* a red `verus` job must block a merge. So
+   `verus` is a required check of the branches `dev` and `main`, as `kani` is.
 
 ## Critical User Journeys (CUJs)
 
@@ -100,7 +101,7 @@ For the maintainer. The pull request stays open until these have an answer.
 * **Given** the function `claim` in `hera-conn`.
 * **When** a contributor removes the search for the id, or makes the search skip a connection.
 * **Then** Verus reports an error: the promise "the ids are apart" is not proved. The `verus`
-  job fails. Until the job is a required check, that does not block a merge.
+  job fails, and the pull request cannot merge.
 * **Covered by:** the mutation checks "claim without the search" and "search ignores me".
 
 ### CUJ 2: A contributor changes a plugin id in the router, not through `claim`
@@ -235,8 +236,8 @@ Remove the `verus!` wrapper and the specifications from `hera-conn`, and the dep
 
 * **Pros:** no new tool and no new dependency.
 * **Cons:** three connections, not any number.
-* **Reason for Rejection:** not rejected. It is the fallback if the maintainer says no to
-  Open Question 1. Risks has the lasting cost of Verus.
+* **Reason for Rejection:** the maintainer accepted the cost of Verus, which Risks lists. It
+  stays the fallback: see Rollback.
 
 ### Alternative B: Verus inside `hera-core`
 
@@ -254,7 +255,7 @@ Keep the macros in the normal build and leave `vstd` out of it.
 
 * **Pros:** no `vstd` code in the daemon.
 * **Cons:** not tried. The `verus!` macro is exported by `vstd`.
-* **Reason for Rejection:** not rejected: a later step, if Open Question 1 asks for it.
+* **Reason for Rejection:** not needed: the maintainer accepted `vstd` in the daemon.
 
 ## Risks & Mitigations
 
@@ -264,10 +265,10 @@ Keep the macros in the normal build and leave `vstd` out of it.
 * **Verus or `vstd` changes and a proof breaks.** Verus has a release each week and no stable
   version. *Mitigation:* the release, its checksum and `vstd` are pinned. An update is a pull
   request of its own.
-* **The `verus` job is red and nobody sees it**, while it is not a required check. A change of
-  `Cargo.lock` by another pull request can cause that: the workspace has one lock file, and
-  a new version of a shared crate can need a newer Rust than Verus has. *Mitigation:* the job
-  runs on each push and uses `--locked`. Open Question 3 asks to make it required.
+* **A pull request that does not touch `hera-conn` makes the `verus` job red.** A change of
+  `Cargo.lock` can cause that: the workspace has one lock file, and a new version of a shared
+  crate can need a newer Rust than Verus has. The job is a required check, so that pull
+  request cannot merge. *Mitigation:* hold that version back, or update Verus first.
 * **The Verus toolchain is behind or ahead of the workspace.** Behind: `hera-conn` cannot use
   a new language feature. Ahead: an update of Verus waits for an update of the workspace.
   *Mitigation:* the crate is small and uses plain code.
