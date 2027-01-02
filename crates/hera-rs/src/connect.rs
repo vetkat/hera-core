@@ -361,6 +361,22 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_connection_is_judged_once_also_after_a_cancelled_call() {
+        let script = Script::new(&[Try::Accept, Try::Silent, Try::Silent]);
+        let mut retry = Retry::default();
+        let (first, _) = seconds(&mut retry, &script).await;
+        drop(first);
+        let hello = hello();
+        for _ in 0..2 {
+            // The call waits 1 second, and its try is cancelled before the time limit.
+            let limit =
+                tokio::time::timeout(Duration::from_secs(5), retry.connect(&hello, script.dial()));
+            assert!(limit.await.is_err());
+            assert_eq!(retry.failures, 1);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_count_of_failures_stops_at_its_largest_value() {
         let script = Script::new(&[Try::Refuse, Try::Accept]);
         let mut retry = Retry {
