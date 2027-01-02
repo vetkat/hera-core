@@ -11,6 +11,9 @@ An entry describes a change that a plugin author or an operator of the bot can s
 
 ### Added
 
+- `hera-plugin-ping`: the reference plugin. It registers the command `ping` and answers `pong`
+  as a reply to the message. It reads `HERA_PLUGIN_TOKEN` and `HERA_CORE_ADDR` from the
+  environment, and it connects again after the core started again.
 - `hera-rs`: the plugin SDK for Rust. A plugin connects with `connect`, and gets a `Plugin` with
   one method for each request of the protocol and with `next_event` for the events.
   - `PluginEvent` gives each event with named fields. `Other` holds an event that the SDK does

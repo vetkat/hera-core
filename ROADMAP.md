@@ -24,7 +24,7 @@ the `ping` plugin answers `!ping` with `pong` in a real Matrix room.
 - [x] T11: the Matrix transport on `matrix-sdk` ([#4](https://github.com/vetkat/hera-core/issues/4))
 - [x] T12: the configuration, the runtime loop and `main` ([#5](https://github.com/vetkat/hera-core/issues/5))
 - [x] T13: `hera-rs`, the Rust plugin SDK ([#6](https://github.com/vetkat/hera-core/issues/6))
-- [ ] T14: `hera-plugin-ping` and the test of the full loop ([#8](https://github.com/vetkat/hera-core/issues/8))
+- [x] T14: `hera-plugin-ping` and the test of the full loop ([#8](https://github.com/vetkat/hera-core/issues/8))
 - [x] T15: machine-checked proofs of the property namespace, the admin gate, the first-frame
   rule and two rules of the transport. A test goes over every reachable state of the router.
 - [x] Verus proofs of the steps on the map of connections, in the crate `hera-conn`

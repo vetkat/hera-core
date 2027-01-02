@@ -16,3 +16,5 @@ Rust version, the dependency versions and the lints for all of them.
   the steps on the map of connections, with Verus proofs.
 - hera-rs: [hera-rs/README.md](./hera-rs/README.md) - the plugin SDK for Rust. A plugin uses
   it to connect to the core. It depends on `hera-proto` and not on `hera-core`.
+- hera-plugin-ping: [hera-plugin-ping/README.md](./hera-plugin-ping/README.md) - the reference
+  plugin. It answers the command `ping` with `pong`, and it is the example for a new plugin.

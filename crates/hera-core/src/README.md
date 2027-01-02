@@ -372,3 +372,5 @@ Known limits. The code does not check these:
 - The tests in `sdk_tests.rs` run the plugin SDK `hera-rs` against `accept_loop` and the
   runtime loop, with in-memory streams. They fail when the SDK and the core do not agree on a
   request, a response or an event.
+- The tests in `ping_tests.rs` run the reference plugin `hera-plugin-ping` in the same way. A
+  Matrix message `!ping` must give a reply `pong` at the fake homeserver.
