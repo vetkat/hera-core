@@ -147,10 +147,13 @@ The job `notes` makes the GitHub release, so a release exists only when the imag
 The steps of `images`:
 
 1. Check the repository out.
-2. Build both targets.
-3. Run the test with a homeserver on the two images.
-4. For a tag only: log in to `ghcr.io` with the token of the workflow, and push each image
-   with the version of the tag, with no `v`.
+2. For a tag push: fail unless the commit is on `main`. Then check the version against the
+   tag with `tools/check-version.sh`. These are the two checks that the job `notes` has
+   today. They come first here, so a wrong tag pushes no image. The job `notes` keeps them.
+3. Build both targets.
+4. Run the test with a homeserver on the two images.
+5. For a tag push only (`github.event_name == 'push'`): log in to `ghcr.io` with the token of
+   the workflow. Push each image with the version of the tag, with no `v`.
 
 The job has the permissions `contents: read` and `packages: write`. It uses `docker` of the
 runner and no action of a third party. It pushes no tag `latest`. An operator pins a
@@ -184,21 +187,24 @@ steps.
 
 * The test makes a Docker network, a Synapse container with an empty database and two
   accounts: the bot and a user. The `generate` mode of the Synapse image writes the
-  configuration and the signing key. The test adds a shared secret for registration.
+  configuration, the signing key and a shared secret for registration. The registration
+  makes a device, so the test logs that session of the bot out before the manual login.
 * The test does the manual login of the bot. As the user, it makes a room with no encryption
   and invites the bot. With the access token of the bot, it joins the room. The core never
   joins a room by itself.
 * The core binds the plugin port only after it connected to the homeserver, and the ping
   plugin exits when its first connection fails. So the test waits for the log line
   `the bot listens for plugins` of the core before it starts the plugin. It waits for the
-  line `the plugin has a connection to the core` before it sends `!ping`.
+  line `the plugin has a connection to the core` before it sends `!ping`. The plugin writes
+  that line before it registers its command.
 * For the property, the test speaks the plugin protocol itself, as a plugin with the id
   `e2e`. A frame is the length in decimal digits and then the JSON text, so the codec is a
   few lines. The test publishes the plugin port on `127.0.0.1` of the runner only.
-* After the new start, the plugin may still wait to connect. So the test repeats the second
-  `!ping` every 10 seconds, up to 60 seconds. It repeats no other command.
-* The homeserver has the default rate limits of Synapse. The test sends fewer than 10
-  messages.
+* So the first `!ping` can come before the command exists. After the new start, the plugin
+  may still wait to connect. In both places the test sends `!ping` every 10 seconds, up to
+  60 seconds, until a `pong` arrives as a reply to one of them. It repeats no other request.
+* The homeserver has the default rate limits of Synapse. The test sends at most 12
+  messages in 2 minutes, which is under the default limit.
 * Each wait has a time limit. At the end, in each case, the test removes the containers, the
   network and the volumes. On a failure it first prints the logs of the three containers.
 
@@ -212,7 +218,8 @@ part of `all-checks`, because it can fail for a reason outside the code, such as
 image pull. The maintainer decides after the first weeks of runs if the branch protection
 requires it. Until then, the author of a pull request treats a red `e2e` as a failure.
 
-The job pins the Synapse image by version. A rule in `renovate.json` raises it.
+`tools/e2e.py` pins the Synapse image by version, in one constant. The job `e2e` and the
+release job both use it. A rule in `renovate.json` raises it.
 
 ### The example manifests
 
@@ -224,8 +231,8 @@ node or a storage class.
 | `kustomization.yaml` | The list of the files, the namespace `hera` and the two image versions. Kustomize keeps the versions in one place, where Renovate finds them. |
 | `namespace.yaml` | The namespace. |
 | `hera.yaml` | The Deployment of the core, with one replica and the strategy `Recreate`. Two copies of the core must never share the account or the database files. Also the Service on port 7878 and the PersistentVolumeClaim for `/data`. |
-| `ping.yaml` | The Deployment of the ping plugin, with the label `hera.plugin: "true"`. It reads only the key `HERA_PLUGIN_TOKEN` of the Secret, with `secretKeyRef`. So the plugin never gets the access token, the passphrase or the recovery key. |
-| `networkpolicy.yaml` | A NetworkPolicy of plain Kubernetes: only pods with the label `hera.plugin: "true"` reach port 7878 of the core. |
+| `ping.yaml` | The Deployment of the ping plugin, with the label `hera.plugin: "true"`, `HERA_CORE_ADDR=hera:7878` and the security context of the core. It reads only the key `HERA_PLUGIN_TOKEN` of the Secret, with `secretKeyRef`. So the plugin never gets the access token, the passphrase or the recovery key. |
+| `networkpolicy.yaml` | A NetworkPolicy of plain Kubernetes for the pods with the label `app: hera`, with the policy type `Ingress` only: only pods with the label `hera.plugin: "true"` reach port 7878 of the core. It does not limit egress. |
 | `secret.example.yaml` | A Secret with placeholder values and a comment for each key. The kustomization does not list it. |
 | `README.md` | What to change, and what the example does not decide. |
 
@@ -254,8 +261,10 @@ The NetworkPolicy carries weight. A peer with no token can hold all 64 connectio
 so keep plugins out ([protocol hardening](protocol-hardening.md)). The kubelet probes from
 the node. Most network plugins let that traffic pass a NetworkPolicy, but the README tells
 the operator to check it for their plugin. The README says that the cluster
-needs a network plugin that enforces NetworkPolicy. It also says that the operator adds the
-egress rule to the homeserver for their own network.
+needs a network plugin that enforces NetworkPolicy.
+
+It also says that the example does not
+limit egress. An operator who limits it must allow DNS and the homeserver.
 
 The README lists what the operator decides: the storage class, the secret tool, the node
 choice and the egress rules.
@@ -289,8 +298,9 @@ kustomization. It does not check the fields of each object against the API of Ku
    * A command during a short new start gets its answer.
    * Stop the bot for three minutes, send a command, start the bot: no answer.
    * Cut the network for five minutes: the plugins get `DISCONNECT` and `CONNECT`, once each.
-   * Set a property, start the bot again, read the property back. The job `e2e` does this
-     step on each pull request, so the operator can skip it.
+   * A property is still there after a new start. The operator has no tool for this step.
+     The job `e2e` does it on each pull request and before each release, so the runbook
+     only names it.
 8. **What to know.** The age rule: the bot ignores an event whose time stamp differs more
    than 120 seconds from its clock. So the clock of the machine must be right, and a command
    that a user sends while the bot is down for longer gets no answer. The rate limit: the
@@ -301,7 +311,7 @@ The runbook uses `hs.example` and placeholder names only.
 
 ### Renovate
 
-`renovate.json` gets one rule for the Synapse version in the workflow `e2e.yml`. Renovate
+`renovate.json` gets one rule for the Synapse version in `tools/e2e.py`. Renovate
 finds the base images of the `Dockerfile` and the images in `deploy/` with its standard
 rules.
 

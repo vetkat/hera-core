@@ -14,7 +14,7 @@ reasons and the decisions. It replaces the text of Task 16 in the
 5. `deploy/` (new): `kustomization.yaml`, `namespace.yaml`, `hera.yaml`, `ping.yaml`,
    `networkpolicy.yaml`, `secret.example.yaml`, `README.md`.
 6. `docs/runbooks/e2ee-first-run.md` (new).
-7. `renovate.json`: the rule for the Synapse version.
+7. `renovate.json`: the rule for the Synapse version in `tools/e2e.py`.
 8. Documents: `docs/versioning.md` (the images of a release, and the step that makes the
    packages public), `README.md`, `tools/README.md`, `CHANGELOG.md`, `ROADMAP.md` (tick
    T16), and a note under Task 16 of the first plan that links to the design.
@@ -34,21 +34,29 @@ reasons and the decisions. It replaces the text of Task 16 in the
    2. Run the Synapse image in the mode `generate` on the work directory, with the user id
       of the caller. Add to the configuration: a shared secret for registration, and no
       federation. Start Synapse with its client port on `127.0.0.1`. Wait for `/health`.
-   3. Register the bot and the user with the shared secret.
+   3. Register the bot and the user with the shared secret. The registration gives a
+      session with a device. Log that session of the bot out.
    4. Do the manual login of the bot with a device id.
    5. As the user: make a room with no encryption and invite the bot. As the bot: join.
    6. Start the core container with a named volume at `/data` and the plugin port on
-      `127.0.0.1`. Wait for the log line `the bot listens for plugins`.
-   7. Start the plugin container. Wait for the log line
-      `the plugin has a connection to the core`.
-   8. As the user: send `!ping`. Read the room until `is_reply` holds. Limit: 60 seconds.
-   9. As a plugin with the id `e2e`: a hello, then a `property` request that sets a value.
+      `127.0.0.1`. Its variables: `HERA_HOMESERVER_URL` with the name of the Synapse
+      container on the network, `HERA_USER_ID`, `HERA_DEVICE_ID`, `HERA_ACCESS_TOKEN`,
+      `HERA_STORE_PASSPHRASE`, `HERA_PLUGIN_TOKEN` and `HERA_ROOMS` with the room of step 5.
+      Wait for the log line `the bot listens for plugins`.
+   7. Start the plugin container with `HERA_PLUGIN_TOKEN` and `HERA_CORE_ADDR`. Wait for the
+      log line `the plugin has a connection to the core`.
+   8. As the user: send `!ping` every 10 seconds until `is_reply` holds for one of them.
+      Limit: 60 seconds.
+   9. As a plugin with the id `e2e`: the request `hello` with `[token, "e2e", version]`, then
+      `property` with `["set", key, value]`. The value is text. Wait for `success: true`.
    10. Stop and remove the core container. Start a new one on the same volume, with the same
        name. Wait for its log line.
-   11. As the plugin `e2e`, on a new connection: read the property and compare.
+   11. As the plugin `e2e`, on a new connection: `property` with `["get", key]`. Compare the
+       field `value` of the response.
    12. Send `!ping` every 10 seconds until a `pong` reply to one of them arrives. Limit: 60
        seconds.
-   13. Ask the homeserver for the devices of the bot. There must be exactly one.
+   13. Ask the homeserver for the devices of the bot. There must be exactly one, with the
+       device id of the login.
    14. Print `PASS`. In each case: on a failure print the logs of the containers, then
        remove the containers, the network, the volumes and the work directory.
 3. **See the test fail.** Run it with no image: it must fail with a clear message.
