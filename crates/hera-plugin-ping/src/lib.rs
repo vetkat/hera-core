@@ -307,6 +307,7 @@ mod tests {
         within(core.request()).await.unwrap();
         drop(core);
         let error = within(serving).await.unwrap();
-        assert!(error.is_fatal(), "{error}");
+        // The error is the one of the reply. A later call would give `Unusable`.
+        assert!(matches!(error, hera_rs::Error::Closed), "{error}");
     }
 }
